@@ -1,0 +1,52 @@
+#!/bin/zsh
+# Run in the project directory on macOS, with prebuilt release binaries,
+# the approved local runtimes and the matching third-party license files.
+set -eu -o pipefail
+out=${1:?output directory}
+notices=${2:?license directory with FFmpeg and VideoLAN subdirectories}
+mkdir -p "$out" target
+stage=$(mktemp -d "$PWD/target/Kadr.XXXXXX")
+echo "Packaging in $stage"
+for group in FFmpeg VideoLAN; do test -f "$notices/$group/README.txt"; done
+
+copy_slice() {
+    local src=$1 dest=$2 arch=$3
+    if [[ $(lipo -archs "$src") == "$arch" ]]; then
+        cp "$src" "$dest"
+    else
+        lipo "$src" -thin "$arch" -output "$dest"
+    fi
+    [[ $(lipo -archs "$dest") == "$arch" ]]
+}
+
+for arch in arm64 x86_64; do
+    binary="target/${arch/arm64/aarch64}-apple-darwin/release/local-video-library"
+    if [[ $(uname -m) == "$arch" ]]; then binary=target/release/local-video-library; fi
+    app="$stage/$arch/Кадр.app"
+    contents="$app/Contents"
+    mkdir -p "$contents"/{MacOS,Helpers,Frameworks/vlc/plugins,Resources}
+    cp assets/Info.plist "$contents/"
+    cp assets/Kadr.icns "$contents/Resources/"
+    cp -R "$notices/FFmpeg" "$notices/VideoLAN" "$contents/Resources/"
+    copy_slice "$binary" "$contents/MacOS/Кадр" "$arch"
+    for helper in ffmpeg ffprobe; do
+        copy_slice "target/media-tools/macos/$helper" "$contents/Helpers/$helper" "$arch"
+        codesign --verify "$contents/Helpers/$helper" || codesign -s - --timestamp=none "$contents/Helpers/$helper"
+    done
+    # SSE2 is x86-specific. A missing slice anywhere else is a packaging error.
+    for lib in target/libvlc/macos/{,vlc/plugins/}*.dylib; do
+        if [[ "$arch" == arm64 && "${lib:t}" == libi420_rgb_sse2_plugin.dylib ]]; then continue; fi
+        copy_slice "$lib" "$contents/Frameworks/${lib#target/libvlc/macos/}" "$arch"
+    done
+    codesign --force -s - --timestamp=none "$app"
+    codesign --verify --strict --deep --verbose=1 "$app"
+    ditto -c -k --norsrc --keepParent "$app" "$out/Kadr-macOS-$arch.zip"
+done
+
+win="$stage/Kadr"
+mkdir -p "$win/tools"
+cp target/x86_64-pc-windows-gnu/release/local-video-library.exe "$win/Kadr.exe"
+cp target/media-tools/windows/ff{mpeg,probe}.exe "$win/tools/"
+ditto target/libvlc/windows/tools/vlc "$win/tools/vlc"
+cp -R "$notices/FFmpeg" "$notices/VideoLAN" "$win/"
+ditto -c -k --norsrc --keepParent "$win" "$out/Kadr-Windows-x64.zip"

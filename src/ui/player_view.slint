@@ -9,6 +9,7 @@ export component PlayerView inherits Rectangle {
     in property <bool> has-frame;
     in property <bool> has-next;
     in property <bool> full;
+    in property <length> title-inset;
     in property <string> error;
     in property <[string]> audio-tracks;
     in property <[string]> subtitle-tracks;
@@ -152,8 +153,8 @@ export component PlayerView inherits Rectangle {
                     font-weight: 650; overflow: elide;
                 }
             }
-            if !root.full && canvas.y < 48px: PlayerButton {
-                x: 12px; y: 12px; standalone: true;
+            if !root.full && canvas.y < root.title-inset + 40px: PlayerButton {
+                x: 12px; y: max(12px, root.title-inset + 6px - canvas.y); standalone: true;
                 opacity: !root.ready || self.hovered || (picture.has-hover && picture.mouse-y < 90px) ? 1 : 0;
                 animate opacity { duration: 110ms; }
                 icon: @image-url("icons/back.svg"); name: "В библиотеку (Esc)";
@@ -285,7 +286,7 @@ export component PlayerView inherits Rectangle {
             PlayerMenu {
                 x: root.page == Page.chapters ? 12px : parent.width - self.width - 12px;
                 y: parent.height - 64px - self.height;
-                available-height: parent.height - 76px;
+                available-height: parent.height - 76px - root.title-inset;
                 page <=> root.page; info: root.info;
                 has-next: root.has-next; chapters: root.chapters;
                 audio-tracks: root.audio-tracks; subtitle-tracks: root.subtitle-tracks;
@@ -293,8 +294,8 @@ export component PlayerView inherits Rectangle {
             }
         }
     }
-    if root.framed && canvas.y >= 48px: Rectangle {
-        y: 0px; height: canvas.y;
+    if root.framed && canvas.y >= root.title-inset + 40px: Rectangle {
+        y: root.title-inset; height: canvas.y - self.y;
         visible: root.showing;
         PlayerButton {
             x: 12px; icon: @image-url("icons/back.svg"); name: "В библиотеку (Esc)";

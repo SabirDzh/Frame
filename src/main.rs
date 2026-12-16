@@ -34,7 +34,22 @@ enum Request {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let paths = AppPaths::resolve()?;
+    // Let AppKit keep the traffic lights, dragging, and native fullscreen.
+    // The content view, including video, extends behind the transparent bar.
+    #[cfg(target_os = "macos")]
+    {
+        use slint::winit_030::winit::platform::macos::WindowAttributesExtMacOS;
+        slint::BackendSelector::new()
+            .with_winit_window_attributes_hook(|attrs| {
+                attrs
+                    .with_fullsize_content_view(true)
+                    .with_titlebar_transparent(true)
+                    .with_title_hidden(true)
+            })
+            .select()?;
+    }
     let window = AppWindow::new()?;
+    window.set_windows_controls(cfg!(windows));
     let (tx, rx) = mpsc::channel::<Request>();
     window.set_cards(ModelRc::new(Cards::new(tx.clone())));
     let play = tx.clone();

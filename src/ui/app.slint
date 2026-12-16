@@ -1,4 +1,5 @@
 import { Theme, Action, Tab } from "common.slint";
+import { WindowControls } from "window_controls.slint";
 import { PlayerAction, PlayerView, PlaybackInfo, Cue } from "player_view.slint";
 export { PlayerAction, PlaybackInfo, Cue }
 import { Feed, VideoData } from "feed.slint";
@@ -6,7 +7,14 @@ import { FolderTile, FolderData, Crumb, Breadcrumbs, Picker } from "folders.slin
 export { VideoData, FolderData, Crumb }
 
 export component AppWindow inherits Window {
-    title: "LocalVideoLibrary";
+    title: "Кадр";
+    icon: @image-url("icons/mark.svg");
+    in property <bool> windows-controls;
+    no-frame: windows-controls;
+    resize-border-width: windows-controls && !self.maximized && !self.full-screen ? 6px : 0px;
+    private property <length> title-height: self.full-screen ? 0px :
+        windows-controls ? 32px : max(28px, self.safe-area-insets.top);
+    private property <length> header-offset: max(0px, title-height - 13px);
     preferred-width: 1220px; preferred-height: 812px;
     min-width: 760px; min-height: 520px;
     background: Theme.bg;
@@ -97,17 +105,17 @@ export component AppWindow inherits Window {
     }
 
     Image {
-        x: root.margin; y: 22px; width: 38px; height: 38px;
+        x: root.margin - 5px; y: root.header-offset + 16px; width: 52px; height: 52px;
         source: @image-url("icons/mark.svg");
     }
     Text {
-        x: root.margin + 49px; y: 20px; vertical-alignment: center; height: 42px;
-        text: "Видеотека"; font-weight: 700; font-size: 23px;
+        x: root.margin + 49px; y: root.header-offset + 20px; vertical-alignment: center; height: 42px;
+        text: "Кадр"; font-weight: 700; font-size: 23px;
         color: Theme.fg;
     }
     search-box := Rectangle {
         visible: root.has-source;
-        x: (parent.width - self.width) / 2; y: 21px;
+        x: (parent.width - self.width) / 2; y: root.header-offset + 21px;
         width: min(475px, root.body-width - 410px);
         height: 42px; border-radius: 11px;
         background: Theme.panel;
@@ -170,13 +178,13 @@ export component AppWindow inherits Window {
         }
     }
     if root.has-source: Action {
-        x: parent.width - root.margin - self.width; y: 21px; height: 42px; width: 179px;
+        x: parent.width - root.margin - self.width; y: root.header-offset + 21px; height: 42px; width: 179px;
         label: "Выбрать папку"; icon: @image-url("icons/add.svg"); primary: true;
         activated => { root.open-picker(); }
     }
 
     if root.has-source: Rectangle {
-        x: root.margin; width: root.body-width; y: 84px; height: 43px;
+        x: root.margin; width: root.body-width; y: root.header-offset + 84px; height: 43px;
         background: root.offline || root.problem != "" ? #35291f : #191e22;
         border-radius: 9px;
         Image {
@@ -233,7 +241,7 @@ export component AppWindow inherits Window {
     }
 
     if root.has-source: Rectangle {
-        x: root.margin; width: root.body-width; y: 138px; height: 51px;
+        x: root.margin; width: root.body-width; y: root.header-offset + 138px; height: 51px;
         Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
         Tab {
             x: 0px; width: 78px; label: "Лента"; icon: @image-url("icons/grid.svg");
@@ -266,14 +274,14 @@ export component AppWindow inherits Window {
         }
     }
     if root.has-source && root.section == 1: Breadcrumbs {
-        x: root.margin; y: 190px; width: root.body-width; height: 55px;
+        x: root.margin; y: root.header-offset + 190px; width: root.body-width; height: 55px;
         items: root.crumbs;
         navigate(path) => { root.directory = path; root.refresh(); }
     }
     grid := Feed {
         visible: root.has-source && !root.in-player;
         x: root.margin; width: root.body-width;
-        y: root.section == 1 ? 246px : 210px;
+        y: root.header-offset + (root.section == 1 ? 246px : 210px);
         height: parent.height - self.y;
         cards: root.cards; folders: root.folders;
         continuing: root.section == 2;
@@ -306,7 +314,7 @@ export component AppWindow inherits Window {
             }
             Text {
                 y: 129px; height: 23px; font-size: 15px; horizontal-alignment: center; color: Theme.muted;
-                text: !root.has-source ? "Видеотека найдёт видео в этой папке и во всех вложенных папках." :
+                text: !root.has-source ? "«Кадр» найдёт видео в этой папке и во всех вложенных папках." :
                     root.search != "" ? "Попробуйте изменить запрос." :
                     root.section == 2 ? "Здесь появятся видео, которые вы не досмотрели." : "";
             }
@@ -320,7 +328,7 @@ export component AppWindow inherits Window {
     if root.sorting: Rectangle {
         TouchArea { clicked => { root.sorting = false; } }
         Rectangle {
-            x: parent.width - root.margin - self.width; y: 185px; width: 218px; height: 91px;
+            x: parent.width - root.margin - self.width; y: root.header-offset + 185px; width: 218px; height: 91px;
             background: #20262c; border-radius: 10px; border-width: 1px; border-color: #39434a;
             for label[i] in ["По дате добавления","По названию"]: Rectangle {
                 x: 6px; y: 6px + i * 40px; width: parent.width - 12px; height: 39px;
@@ -345,6 +353,7 @@ export component AppWindow inherits Window {
     }
     player := PlayerView {
         visible: root.in-player;
+        title-inset: root.title-height;
         info: root.playback; video-title: root.player-title;
         frame: root.player-frame; has-frame: root.has-frame;
         has-next: root.has-next; full: root.full-screen;
@@ -353,5 +362,13 @@ export component AppWindow inherits Window {
         audio-tracks: root.audio-tracks; subtitle-tracks: root.subtitle-tracks;
         error: root.player-error;
         action(op,value) => { root.control(op,value); }
+    }
+    if root.windows-controls && !root.full-screen: WindowControls {
+        y: 0px; height: root.title-height;
+        over-video: root.in-player;
+        zoomed: root.maximized;
+        minimize => { root.minimized = true; }
+        zoom => { root.maximized = !root.maximized; }
+        dismiss => { root.close(); }
     }
 }

@@ -11,6 +11,7 @@ slint = { version = "=1.19.1", default-features = false, features = [
     "std",
     "compat-1-18",
     "backend-winit",
+    "unstable-winit-030",
     "renderer-software",
 ] }
 
