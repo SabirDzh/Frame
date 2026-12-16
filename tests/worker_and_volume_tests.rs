@@ -107,6 +107,10 @@ fn fixture(file: &Path, short: bool) {
     } else {
         "testsrc2=size=480x270:rate=10:duration=2.4"
     };
+    generate_video(file, input);
+}
+
+fn generate_video(file: &Path, input: &str) {
     let result = Command::new(tools().ffmpeg)
         .args([
             "-nostdin",
@@ -566,6 +570,81 @@ fn playback_handshake_stops_indexing_and_keeps_manual_pause() {
     wait_phase(&worker, Phase::Idle);
     assert_eq!(db.queue_counts().unwrap().done, 1);
     worker.shutdown();
+}
+
+#[test]
+fn libvlc_stop_and_reopen_while_decoding() {
+    use local_video_library::player::{State, VlcPlayer};
+    use std::process::Stdio;
+
+    // LibVLC writes decoder failures to native stderr, outside libtest's
+    // capture. Isolate that stream and bound the whole stop/join sequence.
+    const CHILD: &str = "LVL_TEST_STOP_CHILD";
+    let temp = Temp::new();
+    if std::env::var_os(CHILD).is_none() {
+        let log = temp.path().join("decoder.log");
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "libvlc_stop_and_reopen_while_decoding",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(fs::File::create(&log).unwrap()))
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if start.elapsed() > Duration::from_secs(90) {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("timed out while stopping or reopening LibVLC");
+            }
+            thread::sleep(Duration::from_millis(25));
+        };
+        let bytes = fs::read(log).unwrap();
+        let stderr = String::from_utf8_lossy(&bytes);
+        assert!(status.success(), "{status}: {stderr}");
+        assert!(
+            !stderr.contains("get_buffer() failed")
+                && !stderr.contains("avcodec_send_packet critical error"),
+            "{stderr}"
+        );
+        eprintln!("12 stops during playback or pause, no decoder buffer/packet failures");
+        return;
+    }
+
+    let path = temp.path().join("Стоп.mkv");
+    generate_video(&path, "testsrc2=size=960x540:rate=16:duration=12");
+    let before = fs::read(&path).unwrap();
+    for _ in 0..3 {
+        let mut player = VlcPlayer::new().unwrap();
+        for i in 0..4 {
+            player.open_file(&path, i * 500).unwrap();
+            let start = Instant::now();
+            while player.take_frame().is_none() {
+                assert!(
+                    start.elapsed() < Duration::from_secs(12) && player.state() != State::Failed
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+            thread::sleep(Duration::from_millis(150 + i as u64 * 32));
+            assert_eq!(player.state(), State::Playing);
+            if i == 2 {
+                player.toggle_pause();
+                while player.state() != State::Paused {
+                    assert!(start.elapsed() < Duration::from_secs(15));
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
+        drop(player);
+    }
+    assert_eq!(before, fs::read(path).unwrap());
 }
 
 #[test]

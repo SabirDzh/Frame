@@ -150,6 +150,10 @@ impl VlcPlayer {
             c"--no-mkv-use-ordered-chapters",
             c"--no-mkv-use-chapter-codec",
             c"--avformat-format=flv",
+            // VLC 3 cancels the video output pool during stop. Keep avcodec's
+            // reference frames in its own pool so in-flight decodes can finish
+            // before the Slint video callbacks are released.
+            c"--no-avcodec-dr",
             c"--no-osd",
             c"--no-playlist-autostart",
             c"--no-input-record-native",
