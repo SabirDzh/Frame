@@ -90,3 +90,77 @@ fn changed_files_only_and_stale_results_are_rejected() {
     db.upsert_scanned_file("А/Б.mp4", 13, 41).unwrap();
     assert_eq!(db.next_pending_job().unwrap().unwrap().video_id, id);
 }
+
+use local_video_library::scanner::{ALLOWED_EXTENSIONS, scan_directory};
+use std::fs;
+
+#[test]
+fn scanner_matches_only_nine_extensions_and_distinct_hardlink_names() {
+    let dir = Temp::new();
+    let root = dir.path().join("source");
+    let nested = root.join("Фильмы");
+    fs::create_dir_all(&nested).unwrap();
+    for suffix in [
+        "mp4", "MKV", "avi", "MoV", "webm", "wmv", "flv", "m4v", "ts", "txt", "m3u", "pls", "xspf",
+        "exe", "mp4.exe",
+    ] {
+        fs::write(nested.join(format!("Иван.{suffix}")), b"file").unwrap();
+    }
+    fs::hard_link(nested.join("Иван.mp4"), root.join("copy.MP4")).unwrap();
+    let db = Db::open(&dir.path().join("db.sqlite")).unwrap();
+    assert_eq!(ALLOWED_EXTENSIONS.len(), 9);
+    assert_eq!(scan_directory(&root, &db).unwrap().matched, 10);
+    assert_eq!(db.queue_counts().unwrap().pending, 10);
+    assert_eq!(
+        db.query_feed(&FeedQuery {
+            rel_dir: Some("Фильмы".into()),
+            ..Default::default()
+        })
+        .unwrap()
+        .len(),
+        9
+    );
+    assert!(db.upsert_scanned_file("../other.mp4", 0, 0).is_err());
+    assert!(db.upsert_scanned_file("/absolute/video.mp4", 0, 0).is_err());
+}
+
+#[test]
+fn scanner_ignores_symlink_files_escapes_and_cycles() {
+    #[cfg(unix)]
+    use std::os::unix::fs::{symlink as symlink_file, symlink as symlink_dir};
+    #[cfg(windows)]
+    use std::os::windows::fs::{symlink_dir, symlink_file};
+    let dir = Temp::new();
+    let root = dir.path().join("library");
+    fs::create_dir_all(root.join("inside")).unwrap();
+    fs::write(root.join("inside/regular.MKV"), b"test").unwrap();
+    fs::write(dir.path().join("outside.mp4"), b"private").unwrap();
+    symlink_dir(dir.path(), root.join("outside")).unwrap();
+    symlink_file(dir.path().join("outside.mp4"), root.join("file.mp4")).unwrap();
+    symlink_dir(&root, root.join("inside/loop")).unwrap();
+    assert!(
+        root.join("outside")
+            .symlink_metadata()
+            .unwrap()
+            .is_symlink()
+    );
+    let db = Db::open(&dir.path().join("db.sqlite")).unwrap();
+    assert_eq!(scan_directory(&root, &db).unwrap().matched, 1);
+    assert_eq!(
+        db.next_pending_job().unwrap().unwrap().rel_path,
+        "inside/regular.MKV"
+    );
+}
+
+#[test]
+fn unsafe_database_links_are_rejected_before_an_sqlite_write() {
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let temp = Temp::new();
+        let db_path = temp.path().join("db.sqlite");
+        let file = temp.path().join("source.mp4");
+        fs::write(&file, b"read only").unwrap();
+        fs::hard_link(&file, temp.path().join(format!("db.sqlite{suffix}"))).unwrap();
+        assert!(Db::open(&db_path).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"read only");
+    }
+}

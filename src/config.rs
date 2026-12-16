@@ -14,6 +14,23 @@ pub struct AppPaths {
 }
 
 impl AppPaths {
+    pub(crate) fn validate(&self) -> io::Result<()> {
+        if self.db.parent() != Some(&self.data)
+            || self.thumbs != self.data.join("thumbs")
+            || self.logs != self.data.join("logs")
+            || self.data.file_name() != Some("LocalVideoLibrary".as_ref())
+        {
+            return Err(io::Error::other("Invalid local storage layout"));
+        }
+        for path in [&self.data, &self.thumbs, &self.logs] {
+            let m = path.symlink_metadata()?;
+            if !m.is_dir() || crate::volume::is_link(&m) || path.canonicalize()? != *path {
+                return Err(io::Error::other("App storage points outside its location"));
+            }
+        }
+        Ok(())
+    }
+
     pub fn resolve() -> Result<Self, ConfigError> {
         #[cfg(windows)]
         let base = env_path("LOCALAPPDATA")?;
@@ -42,6 +59,64 @@ impl AppPaths {
         })
     }
 }
+// A hard link can disguise an input video as an existing SQLite or log file.
+// Check it without opening it for writing, including on Windows.
+pub(crate) fn check_output(path: &Path) -> io::Result<()> {
+    let m = match path.symlink_metadata() {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if crate::volume::is_link(&m) || !m.is_file() {
+        return Err(io::Error::other("Unsafe output file"));
+    }
+    #[cfg(unix)]
+    {
+        // Do not open and close a second descriptor on an SQLite file with POSIX locks.
+        use std::os::unix::fs::MetadataExt;
+        if m.nlink() != 1 {
+            return Err(io::Error::other("Refusing to write a hard-linked file"));
+        }
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        };
+        let file = fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        single_link(&file)
+    }
+}
+
+pub(crate) fn single_link(file: &fs::File) -> io::Result<()> {
+    #[cfg(unix)]
+    let count = {
+        use std::os::unix::fs::MetadataExt;
+        file.metadata()?.nlink()
+    };
+    #[cfg(windows)]
+    let count = {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+        };
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        info.nNumberOfLinks
+    };
+    if count != 1 {
+        return Err(io::Error::other("Refusing to write a hard-linked file"));
+    }
+    Ok(())
+}
+
 fn env_path(name: &str) -> io::Result<PathBuf> {
     env::var_os(name)
         .filter(|v| !v.is_empty())

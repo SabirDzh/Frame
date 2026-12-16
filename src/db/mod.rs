@@ -44,6 +44,14 @@ pub struct Db {
 
 impl Db {
     pub fn open(db_path: &Path) -> Result<Self> {
+        if db_path != Path::new(":memory:") {
+            for suffix in ["", "-wal", "-shm", "-journal"] {
+                let mut path = db_path.as_os_str().to_os_string();
+                path.push(suffix);
+                crate::config::check_output(Path::new(&path))
+                    .map_err(|_| DbError::Invalid("Unsafe or inaccessible SQLite file"))?;
+            }
+        }
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_CREATE
             | OpenFlags::SQLITE_OPEN_NO_MUTEX

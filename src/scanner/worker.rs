@@ -1,0 +1,341 @@
+use super::{
+    db_error,
+    media_tools::{self, MediaTools},
+    scan, source_file,
+};
+use crate::{
+    config::AppPaths,
+    db::{Db, IndexJob},
+    volume::{self, SavedLibraryRoot, VolumeStatus},
+};
+use std::{
+    fs,
+    io::{self, Write},
+    path::Path,
+    sync::{Arc, Condvar, Mutex, MutexGuard},
+    thread::{self, JoinHandle},
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    Scanning,
+    Indexing,
+    Paused,
+    Idle,
+    Disconnected,
+    Faulted,
+    Stopped,
+}
+
+#[derive(Clone, Debug)]
+pub struct IndexerState {
+    pub phase: Phase,
+    pub user_paused: bool,
+    pub player_active: bool,
+    pub scanned: u64,
+    pub generated: u64,
+    pub failed: u64,
+    pub last_error: Option<String>,
+}
+struct Control {
+    state: IndexerState,
+    stop: bool,
+    scan_requested: bool,
+    persist_pause: bool,
+}
+struct Shared {
+    control: Mutex<Control>,
+    changed: Condvar,
+}
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Control> {
+        self.control.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    fn interrupt(&self) -> bool {
+        let c = self.lock();
+        c.stop || c.state.user_paused || c.state.player_active
+    }
+    // Never hold the controller lock while talking to SQLite or waiting on a process.
+    // None means no work is in flight: only an explicit notification can wake the thread.
+    fn ready(&self, db: &Db, phase: Option<Phase>) -> io::Result<()> {
+        let mut c = self.lock();
+        let previous = c.state.phase;
+        loop {
+            if c.persist_pause {
+                let value = c.state.user_paused;
+                c.persist_pause = false;
+                drop(c);
+                db.set_user_paused(value).map_err(db_error)?;
+                c = self.lock();
+                continue;
+            }
+            if c.stop {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "shutdown"));
+            }
+            if c.state.user_paused || c.state.player_active {
+                c.state.phase = Phase::Paused;
+            } else if let Some(active) = phase {
+                c.state.phase = active;
+                return Ok(());
+            } else if c.scan_requested {
+                c.scan_requested = false;
+                c.state.phase = Phase::Scanning;
+                c.state.scanned = 0;
+                c.state.generated = 0;
+                c.state.failed = 0;
+                c.state.last_error = None;
+                return Ok(());
+            } else if c.state.phase == Phase::Paused {
+                c.state.phase = previous;
+            }
+            c = self.changed.wait(c).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+pub struct IndexerController {
+    shared: Arc<Shared>,
+    handle: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl IndexerController {
+    pub fn start(paths: AppPaths, tools: MediaTools) -> io::Result<Self> {
+        paths.validate()?;
+        tools.validate()?;
+        // A second process must not pick up the same pending row. The OS releases
+        // this advisory lock automatically even if the worker crashes.
+        let lock_path = paths.data.join("indexer.lock");
+        crate::config::check_output(&lock_path)?;
+        let queue_lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(lock_path)?;
+        crate::config::single_link(&queue_lock)?;
+        queue_lock.try_lock().map_err(io::Error::from)?;
+        let db = Db::open(&paths.db).map_err(db_error)?;
+        let paused = db.user_paused().map_err(db_error)?;
+        let shared = Arc::new(Shared {
+            control: Mutex::new(Control {
+                state: IndexerState {
+                    phase: Phase::Scanning,
+                    user_paused: paused,
+                    player_active: false,
+                    scanned: 0,
+                    generated: 0,
+                    failed: 0,
+                    last_error: None,
+                },
+                stop: false,
+                scan_requested: true,
+                persist_pause: false,
+            }),
+            changed: Condvar::new(),
+        });
+        let worker = shared.clone();
+        let handle = thread::Builder::new()
+            .name("library-indexer".into())
+            .spawn(move || {
+                let result = run(&worker, &db, &paths, &tools);
+                // Release explicitly before join returns: a concurrent fork can still hold
+                // a duplicate descriptor until the other thread's exec completes.
+                let unlocked = queue_lock.unlock();
+                let mut c = worker.lock();
+                match result.and(unlocked) {
+                    Err(e) if e.kind() != io::ErrorKind::Interrupted => {
+                        c.state.last_error = Some(e.to_string());
+                        c.state.phase = Phase::Faulted;
+                    }
+                    _ => c.state.phase = Phase::Stopped,
+                }
+            })?;
+        Ok(Self {
+            shared,
+            handle: Mutex::new(Some(handle)),
+        })
+    }
+    fn update(&self, f: impl FnOnce(&mut Control)) {
+        let mut c = self.shared.lock();
+        if !c.stop {
+            f(&mut c);
+        }
+        self.shared.changed.notify_one();
+    }
+    pub fn state(&self) -> IndexerState {
+        self.shared.lock().state.clone()
+    }
+    pub fn pause_user(&self) {
+        self.set_pause(true);
+    }
+    pub fn resume_user(&self) {
+        self.set_pause(false);
+    }
+    fn set_pause(&self, paused: bool) {
+        self.update(|c| {
+            c.state.user_paused = paused;
+            c.persist_pause = true;
+        });
+    }
+    pub fn set_player_active(&self, active: bool) {
+        self.update(|c| c.state.player_active = active);
+    }
+    pub fn request_scan(&self) {
+        self.update(|c| {
+            c.scan_requested = true;
+            if !c.state.user_paused && !c.state.player_active {
+                c.state.phase = Phase::Scanning;
+            }
+        });
+    }
+    pub fn shutdown(&self) {
+        self.update(|c| c.stop = true);
+        let mut handle = self.handle.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(thread) = handle.take()
+            && thread.join().is_err()
+        {
+            let mut c = self.shared.lock();
+            c.state.phase = Phase::Faulted;
+            c.state.last_error = Some("Indexer panicked".into());
+        }
+    }
+}
+impl Drop for IndexerController {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+#[cfg(windows)]
+fn background_priority() -> io::Result<()> {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+    };
+    if unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+#[cfg(target_os = "macos")]
+fn background_priority() -> io::Result<()> {
+    unsafe extern "C" {
+        fn setpriority(which: i32, who: u32, prio: i32) -> i32;
+    }
+    // PRIO_DARWIN_THREAD / PRIO_DARWIN_BG affects only this thread.
+    if unsafe { setpriority(3, 0, 0x1000) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn connected(root: &Path, saved: &SavedLibraryRoot) -> bool {
+    volume::inspect_volume(root).is_ok_and(|v| {
+        v.volume_guid.eq_ignore_ascii_case(&saved.volume_guid)
+            && v.serial_number == saved.volume_serial
+    })
+}
+fn run(shared: &Shared, db: &Db, paths: &AppPaths, tools: &MediaTools) -> io::Result<()> {
+    background_priority()?;
+    loop {
+        shared.ready(db, None)?;
+        let Some(saved) = db.library_root().map_err(db_error)? else {
+            shared.lock().state.phase = Phase::Idle;
+            continue;
+        };
+        let VolumeStatus::Available(root) = volume::resolve_root_path(&saved) else {
+            shared.lock().state.phase = Phase::Disconnected;
+            continue;
+        };
+        let scan_result = scan(&root, db, Some(&paths.data), || {
+            shared.ready(db, Some(Phase::Scanning))
+        });
+        if !connected(&root, &saved) {
+            shared.lock().state.phase = Phase::Disconnected;
+            continue;
+        }
+        let stats = scan_result?;
+        shared.lock().state.scanned = stats.matched;
+        loop {
+            shared.ready(db, Some(Phase::Indexing))?;
+            let Some(job) = db.next_pending_job().map_err(db_error)? else {
+                shared.lock().state.phase = Phase::Idle;
+                break;
+            };
+            if !connected(&root, &saved) {
+                shared.lock().state.phase = Phase::Disconnected;
+                break;
+            }
+            paths.validate()?;
+            let name = format!("{}.jpg", job.video_id);
+            let outcome = process(&root, &job, tools, &paths.thumbs.join(&name), shared);
+            if outcome
+                .as_ref()
+                .is_err_and(|e| e.kind() == io::ErrorKind::Interrupted)
+            {
+                continue;
+            }
+            if !connected(&root, &saved) {
+                shared.lock().state.phase = Phase::Disconnected;
+                break;
+            }
+            // A replacement while decoding must not inherit the previous result, even a failure.
+            if let Ok((_, (size, mtime))) = source_file(&root, &job.rel_path)
+                && (size, mtime) != (job.size_bytes, job.mtime_unix)
+            {
+                db.upsert_scanned_file(&job.rel_path, size, mtime)
+                    .map_err(db_error)?;
+                continue;
+            }
+            match outcome {
+                Ok(info) => {
+                    if db
+                        .finish_job(&job, info.duration_ms, &name)
+                        .map_err(db_error)?
+                    {
+                        shared.lock().state.generated += 1;
+                    }
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    if db.fail_job(&job, &msg).map_err(db_error)? {
+                        let log_error = log_failure(&paths.logs, job.video_id, &msg).err();
+                        let mut state = shared.lock();
+                        state.state.failed += 1;
+                        if let Some(err) = log_error {
+                            state.state.last_error = Some(err.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn process(
+    root: &Path,
+    job: &IndexJob,
+    tools: &MediaTools,
+    output: &Path,
+    shared: &Shared,
+) -> io::Result<media_tools::MediaInfo> {
+    let (source, fingerprint) = source_file(root, &job.rel_path)?;
+    if fingerprint != (job.size_bytes, job.mtime_unix) {
+        return Err(io::Error::other("File changed before extraction"));
+    }
+    media_tools::extract(tools, &source, output, &|| shared.interrupt())
+}
+
+fn log_failure(dir: &Path, id: i64, msg: &str) -> io::Result<()> {
+    let path = dir.join("indexer.log");
+    crate::config::check_output(&path)?;
+    let mut log = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    crate::config::single_link(&log)?;
+    writeln!(
+        log,
+        "video_id={id} error={}",
+        msg.replace(['\r', '\n'], " ")
+    )
+}

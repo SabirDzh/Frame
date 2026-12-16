@@ -2,12 +2,30 @@
 
 slint::include_modules!();
 
-fn main() -> Result<(), slint::PlatformError> {
+use local_video_library::{
+    config::AppPaths,
+    db::Db,
+    scanner::{media_tools::MediaTools, worker::IndexerController},
+};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     debug_assert_eq!(
         rusqlite::version_number(),
         rusqlite::ffi::SQLITE_VERSION_NUMBER
     );
-    AppWindow::new()?.run()
+    let paths = AppPaths::resolve()?;
+    let db = Db::open(&paths.db)?;
+    let indexer = if db.library_root()?.is_some() {
+        Some(IndexerController::start(paths, MediaTools::installed()?)?)
+    } else {
+        None
+    };
+    let window = AppWindow::new()?;
+    window.run()?;
+    if let Some(worker) = indexer {
+        worker.shutdown();
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -53,3 +53,405 @@ fn volume_long_unicode_root_is_lossless() {
         VolumeStatus::Available(nested.canonicalize().unwrap())
     );
 }
+
+use local_video_library::{
+    config::AppPaths,
+    db::FeedQuery,
+    scanner::{
+        media_tools::MediaTools,
+        worker::{IndexerController, Phase},
+    },
+};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+    thread,
+    time::{Duration, Instant},
+};
+
+fn tools() -> MediaTools {
+    let dir = std::env::var_os("LVL_TEST_TOOLS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("target/media-tools")
+                .join(std::env::consts::OS)
+        });
+    let tools = MediaTools::from_directory(&dir);
+    assert!(
+        tools.ffprobe.is_file() && tools.ffmpeg.is_file(),
+        "Install the approved build in {dir:?} or set LVL_TEST_TOOLS"
+    );
+    tools
+}
+
+fn new_library(tmp: &Temp) -> (PathBuf, AppPaths, Db) {
+    let source = tmp.path().join("Видео");
+    let data = tmp.path().join("LocalVideoLibrary");
+    let paths = AppPaths {
+        db: data.join("test.sqlite"),
+        thumbs: data.join("thumbs"),
+        logs: data.join("logs"),
+        data,
+    };
+    for d in [&source, &paths.thumbs, &paths.logs] {
+        fs::create_dir_all(d).unwrap();
+    }
+    let db = Db::open(&paths.db).unwrap();
+    db.save_library_root(&save_root(&source).unwrap()).unwrap();
+    (source, paths, db)
+}
+fn fixture(file: &Path, short: bool) {
+    let input = if short {
+        "color=c=red:size=160x120:rate=10:duration=0.4"
+    } else {
+        "testsrc2=size=480x270:rate=10:duration=2.4"
+    };
+    let result = Command::new(tools().ffmpeg)
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-protocol_whitelist",
+            "file",
+            "-threads",
+            "1",
+            "-f",
+            "lavfi",
+            "-i",
+            input,
+            "-c:v",
+            "mpeg4",
+            "-threads",
+            "1",
+            "-n",
+        ])
+        .args([file])
+        .status()
+        .unwrap();
+    assert!(result.success());
+}
+fn wait_phase(ctrl: &IndexerController, phase: Phase) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let state = ctrl.state();
+        if state.phase == phase {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline && state.phase != Phase::Faulted,
+            "expected {phase:?}, saw {state:?}"
+        );
+        thread::sleep(Duration::from_millis(15));
+    }
+}
+
+#[test]
+fn worker_pause_persists_and_player_does_not_override_user_pause() {
+    let tmp = Temp::new();
+    let (source, paths, db) = new_library(&tmp);
+    fs::write(source.join("bad.mp4"), b"invalid").unwrap();
+    db.set_user_paused(true).unwrap();
+    let ctrl = IndexerController::start(paths.clone(), tools()).unwrap();
+    wait_phase(&ctrl, Phase::Paused);
+    ctrl.set_player_active(true);
+    ctrl.resume_user();
+    assert!(ctrl.state().player_active);
+    ctrl.pause_user();
+    ctrl.set_player_active(false);
+    ctrl.shutdown();
+    assert!(db.user_paused().unwrap());
+    assert_eq!(db.queue_counts().unwrap().failed, 0);
+    let next = IndexerController::start(paths, tools()).unwrap();
+    wait_phase(&next, Phase::Paused);
+    next.resume_user();
+    wait_phase(&next, Phase::Idle);
+    next.set_player_active(true);
+    wait_phase(&next, Phase::Paused);
+    next.set_player_active(false);
+    wait_phase(&next, Phase::Idle);
+    next.shutdown();
+    assert!(!db.user_paused().unwrap());
+    assert_eq!(db.queue_counts().unwrap().failed, 1);
+}
+
+#[test]
+fn real_media_short_long_broken_and_incremental_restart() {
+    let tmp = Temp::new();
+    let (source, paths, db) = new_library(&tmp);
+    let short = source.join("короткое ' 100%_#.mkv");
+    let normal = source.join("обычное.mp4");
+    fixture(&short, true);
+    fixture(&normal, false);
+    let original = fs::read(&normal).unwrap();
+    fs::write(source.join("broken.mp4"), b"not an mp4").unwrap();
+    fs::write(source.join("broken.mkv"), b"garbage").unwrap();
+    fs::write(
+        source.join("playlist.mp4"),
+        "#EXTM3U\n#EXTINF:5,\nобычное.mp4\n".as_bytes(),
+    )
+    .unwrap();
+    let run = || {
+        let ctrl = IndexerController::start(paths.clone(), tools()).unwrap();
+        wait_phase(&ctrl, Phase::Idle);
+        let state = ctrl.state();
+        ctrl.shutdown();
+        state
+    };
+    let first = run();
+    println!("first scan: {first:?}");
+    assert_eq!((first.generated, first.failed), (2, 3));
+    let rows = db.query_feed(&FeedQuery::default()).unwrap();
+    let mut before = Vec::new();
+    for card in &rows {
+        if card.status == "failed" {
+            assert!(card.error_msg.is_some());
+            continue;
+        }
+        let jpg = paths.thumbs.join(card.thumb_path.as_ref().unwrap());
+        let bytes = fs::read(&jpg).unwrap();
+        assert_eq!(&bytes[..2], &[0xff, 0xd8]);
+        assert!(bytes.ends_with(&[0xff, 0xd9]));
+        let expected = if card.rel_path.ends_with(".mkv") {
+            (400, [0, 240, 1, 64])
+        } else {
+            (2400, [0, 180, 1, 64])
+        };
+        assert_eq!(card.duration_ms, Some(expected.0));
+        assert!(bytes.windows(4).any(|s| s == expected.1));
+        before.push((jpg.clone(), fs::metadata(jpg).unwrap().modified().unwrap()));
+    }
+    let log = paths.logs.join("indexer.log");
+    let errors = fs::read_to_string(&log).unwrap();
+    assert_eq!(errors.lines().count(), 3);
+    let second = run();
+    println!("unchanged: {second:?}");
+    assert_eq!((second.generated, second.failed), (0, 0));
+    assert_eq!(fs::read_to_string(&log).unwrap(), errors);
+    assert_eq!(fs::read(&normal).unwrap(), original);
+    for (jpg, mtime) in before {
+        assert_eq!(fs::metadata(jpg).unwrap().modified().unwrap(), mtime);
+    }
+    fs::copy(&normal, source.join("new.MP4")).unwrap();
+    let shifted = fs::metadata(&normal).unwrap().modified().unwrap() + Duration::from_secs(5);
+    // Test fixture only. Alter the timestamp without granting access to write video contents.
+    let mut attrs = fs::OpenOptions::new();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_WRITE_ATTRIBUTES;
+        attrs.access_mode(FILE_WRITE_ATTRIBUTES);
+    }
+    #[cfg(unix)]
+    attrs.read(true);
+    attrs.open(&normal).unwrap().set_modified(shifted).unwrap();
+    let last = run();
+    println!("one new, one changed: {last:?}");
+    assert_eq!((last.generated, last.failed), (2, 0));
+    assert_eq!(db.queue_counts().unwrap().done, 3);
+}
+
+#[test]
+fn worker_marks_timeout_once_without_losing_queue() {
+    let temp = Temp::new();
+    let (source, paths, db) = new_library(&temp);
+    for file in ["a.mp4", "b.mp4"] {
+        fs::write(source.join(file), b"invalid").unwrap();
+    }
+    let mut config = tools();
+    config.timeout = Duration::from_nanos(1);
+    let ctrl = IndexerController::start(paths.clone(), config).unwrap();
+    wait_phase(&ctrl, Phase::Idle);
+    ctrl.shutdown();
+    assert_eq!(db.queue_counts().unwrap().failed, 2);
+    assert!(
+        db.query_feed(&FeedQuery::default())
+            .unwrap()
+            .iter()
+            .all(|v| v.error_msg.as_ref().unwrap().contains("timeout"))
+    );
+    let next = IndexerController::start(paths, tools()).unwrap();
+    wait_phase(&next, Phase::Idle);
+    assert_eq!(next.state().failed, 0);
+    next.shutdown();
+}
+
+#[test]
+fn active_indexing_pauses_and_restarts_from_pending_with_history() {
+    let tmp = Temp::new();
+    let (source, paths, db) = new_library(&tmp);
+    let initial = source.join("clip.mp4");
+    fixture(&initial, false);
+    for i in 0..5 {
+        fs::hard_link(&initial, source.join(format!("copy-{i}.mp4"))).unwrap();
+    }
+    let ctrl = IndexerController::start(paths.clone(), tools()).unwrap();
+    let start = Instant::now();
+    loop {
+        if ctrl.state().generated > 0 {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "{:?}",
+            ctrl.state()
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    ctrl.set_player_active(true);
+    wait_phase(&ctrl, Phase::Paused);
+    let before = db.queue_counts().unwrap();
+    assert!(before.pending > 0 && before.done > 0 && before.failed == 0);
+    let card = db
+        .query_feed(&FeedQuery::default())
+        .unwrap()
+        .into_iter()
+        .find(|c| c.status == "done")
+        .unwrap();
+    db.save_position(card.id, 800).unwrap();
+    let cache = paths.thumbs.join(card.thumb_path.unwrap());
+    let modified = fs::metadata(&cache).unwrap().modified().unwrap();
+    thread::sleep(Duration::from_millis(150));
+    assert_eq!(before, db.queue_counts().unwrap());
+    ctrl.pause_user();
+    ctrl.set_player_active(false);
+    ctrl.shutdown();
+    assert_eq!(ctrl.state().phase, Phase::Stopped);
+    let next = IndexerController::start(paths, tools()).unwrap();
+    wait_phase(&next, Phase::Paused);
+    assert_eq!(before, db.queue_counts().unwrap());
+    next.resume_user();
+    wait_phase(&next, Phase::Idle);
+    assert_eq!(next.state().generated, before.pending as u64);
+    assert_eq!(db.queue_counts().unwrap().done, 6);
+    assert_eq!(db.position(card.id).unwrap(), Some(800));
+    assert_eq!(fs::metadata(cache).unwrap().modified().unwrap(), modified);
+    next.shutdown();
+}
+
+#[test]
+fn disconnected_status_survives_pause_until_reconnect() {
+    let tmp = Temp::new();
+    let (source, paths, db) = new_library(&tmp);
+    let id = db.upsert_scanned_file("offline.mp4", 15, 10).unwrap();
+    db.save_position(id, 101).unwrap();
+    fs::remove_dir(&source).unwrap(); // Empty synthetic mount. No source file is removed.
+    let ctrl = IndexerController::start(paths, tools()).unwrap();
+    wait_phase(&ctrl, Phase::Disconnected);
+    ctrl.pause_user();
+    wait_phase(&ctrl, Phase::Paused);
+    ctrl.resume_user();
+    let start = Instant::now();
+    while ctrl.state().phase == Phase::Paused && start.elapsed() < Duration::from_secs(5) {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(ctrl.state().phase, Phase::Disconnected);
+    assert_eq!(db.queue_counts().unwrap().pending, 1);
+    fs::create_dir(&source).unwrap();
+    fixture(&source.join("offline.mp4"), false);
+    ctrl.request_scan();
+    wait_phase(&ctrl, Phase::Idle);
+    assert_eq!(db.position(id).unwrap(), Some(101));
+    assert_eq!(db.queue_counts().unwrap().done, 1);
+    ctrl.shutdown();
+}
+
+#[test]
+fn real_thumbnail_in_a_long_unicode_path() {
+    let tmp = Temp::new();
+    let (source, paths, db) = new_library(&tmp);
+    let mut folder = source.clone();
+    for _ in 0..13 {
+        folder.push("много пробелов и букв");
+    }
+    fs::create_dir_all(&folder).unwrap();
+    let name = if cfg!(windows) {
+        "Конец ' & %03d #.MP4"
+    } else {
+        "Конец \" ' & %03d #.MP4"
+    };
+    let video = folder.join(name);
+    let temp = tmp.path().join("input.mp4");
+    fixture(&temp, false);
+    fs::copy(&temp, &video).unwrap();
+    let initial = fs::metadata(&video).unwrap().modified().unwrap();
+    assert!(video.as_os_str().to_string_lossy().chars().count() > 260);
+    let ctrl = IndexerController::start(paths.clone(), tools()).unwrap();
+    wait_phase(&ctrl, Phase::Idle);
+    let card = db.query_feed(&FeedQuery::default()).unwrap().remove(0);
+    assert_eq!(card.status, "done", "{card:?}");
+    assert!(card.rel_path.ends_with(name));
+    assert!(paths.thumbs.join(card.thumb_path.unwrap()).is_file());
+    assert_eq!(fs::metadata(&video).unwrap().modified().unwrap(), initial);
+    assert_eq!(fs::read(video).unwrap(), fs::read(temp).unwrap());
+    ctrl.shutdown();
+}
+
+#[test]
+fn a_log_hard_link_cannot_modify_a_video() {
+    let tmp = Temp::new();
+    let (source, paths, _db) = new_library(&tmp);
+    let media = source.join("damaged.mkv");
+    let bytes = b"broken mkv bytes";
+    fs::write(&media, bytes).unwrap();
+    fs::hard_link(&media, paths.logs.join("indexer.log")).unwrap();
+    let ctrl = IndexerController::start(paths, tools()).unwrap();
+    wait_phase(&ctrl, Phase::Idle);
+    assert_eq!(fs::read(&media).unwrap(), bytes);
+    assert!(ctrl.state().last_error.is_some());
+    ctrl.shutdown();
+}
+
+#[test]
+fn single_worker_owns_the_queue_until_shutdown() {
+    let tmp = Temp::new();
+    let (_source, paths, db) = new_library(&tmp);
+    db.set_user_paused(true).unwrap();
+    let first = IndexerController::start(paths.clone(), tools()).unwrap();
+    wait_phase(&first, Phase::Paused);
+    assert!(IndexerController::start(paths.clone(), tools()).is_err());
+    first.shutdown();
+    let second = IndexerController::start(paths, tools()).unwrap();
+    second.shutdown();
+}
+
+#[test]
+fn closing_during_indexing_preserves_the_queue_and_last_position() {
+    let tmp = Temp::new();
+    let (source, paths, db) = new_library(&tmp);
+    let initial = source.join("sample.mp4");
+    fixture(&initial, false);
+    for i in 1..8 {
+        fs::hard_link(&initial, source.join(format!("copy-{i}.mp4"))).unwrap();
+    }
+    let ctrl = IndexerController::start(paths.clone(), tools()).unwrap();
+    wait_phase(&ctrl, Phase::Indexing);
+    let id = db.query_feed(&FeedQuery::default()).unwrap()[0].id;
+    let db_path = paths.db.clone();
+    let writer = thread::spawn(move || {
+        let history = Db::open(&db_path).unwrap();
+        for pos in 1..=64 {
+            history.save_position(id, pos * 20).unwrap();
+        }
+    });
+    ctrl.set_player_active(true);
+    ctrl.pause_user();
+    ctrl.shutdown();
+    writer.join().unwrap();
+    assert_eq!(ctrl.state().phase, Phase::Stopped);
+    drop(db);
+    let check = Db::open(&paths.db).unwrap();
+    assert_eq!(check.position(id).unwrap(), Some(1280));
+    assert!(check.user_paused().unwrap());
+    let counts = check.queue_counts().unwrap();
+    assert_eq!(counts.pending + counts.done, 8);
+    assert_eq!(counts.failed, 0);
+    assert!(counts.pending > 0);
+    assert!(
+        !paths
+            .thumbs
+            .read_dir()
+            .unwrap()
+            .any(|entry| entry.unwrap().file_type().unwrap().is_dir())
+    );
+}
