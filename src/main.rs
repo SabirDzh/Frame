@@ -5,6 +5,7 @@ slint::include_modules!();
 mod cards;
 mod library;
 mod picker;
+mod playback;
 mod volume_events;
 
 use cards::Cards;
@@ -17,6 +18,8 @@ use slint::{ComponentHandle, ModelRc};
 use std::sync::mpsc;
 
 enum Request {
+    Play(i64),
+    Control(PlayerAction, f32),
     Filter(FeedQuery),
     Page(u64, usize),
     Preview(u64, i64, String),
@@ -33,6 +36,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let window = AppWindow::new()?;
     let (tx, rx) = mpsc::channel::<Request>();
     window.set_cards(ModelRc::new(Cards::new(tx.clone())));
+    let play = tx.clone();
+    window.on_play(move |key| {
+        if let Ok(id) = key.parse::<i64>() {
+            let _ = play.send(Request::Play(id));
+        }
+    });
+    let controls = tx.clone();
+    let weak = window.as_weak();
+    window.on_control(move |op, value| {
+        if op == PlayerAction::Fullscreen {
+            if let Some(window) = weak.upgrade() {
+                let full = !window.window().is_fullscreen();
+                window.window().set_fullscreen(full);
+                window.set_fullscreen_mode(full);
+            }
+        } else {
+            let _ = controls.send(Request::Control(op, value));
+        }
+    });
     let queries = tx.clone();
     window.on_query(move |tab, dir, search, title| {
         let _ = queries.send(Request::Filter(FeedQuery {

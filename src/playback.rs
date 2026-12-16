@@ -1,0 +1,390 @@
+//! Runs on the library thread. SQLite and the LibVLC control API never run on
+//! the GUI thread or on a VLC callback thread.
+use super::{AppWindow, PlaybackInfo, PlayerAction, cards::duration};
+use local_video_library::{
+    db::{Db, SavedLibraryRoot},
+    player::{self, RATES, State, Track, VlcPlayer},
+    scanner::worker::IndexerController,
+    volume::{self, VolumeStatus},
+};
+use slint::{ComponentHandle, Image, SharedString, Weak};
+use std::{
+    io,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+#[derive(Default)]
+pub struct Playback {
+    engine: Option<VlcPlayer>,
+    current: Option<Item>,
+    frame_queued: Arc<AtomicBool>,
+    visible: bool,
+}
+
+struct Item {
+    id: i64,
+    next: Option<i64>,
+    last_save: Instant,
+    opened: Instant,
+    changed: Instant,
+    last_info: Option<Instant>,
+    last_track_read: Option<Instant>,
+    audio: Vec<Track>,
+    subtitles: Vec<Track>,
+    position: i64,
+    seek_started: Option<Instant>,
+    received_frame: bool,
+    paused: bool,
+}
+
+impl Item {
+    // LibVLC processes seeks asynchronously. Closing or pausing immediately
+    // after a seek must not overwrite the requested position with the old one.
+    fn observe_time(&mut self, time: i64) {
+        if self.seek_started.is_some_and(|start| {
+            start.elapsed() < Duration::from_secs(1) && self.position.abs_diff(time) > 750
+        }) {
+            return;
+        }
+        if time > 0 {
+            self.seek_started = None;
+            self.position = time;
+        }
+    }
+}
+
+fn names(tracks: &[Track]) -> Vec<String> {
+    tracks.iter().map(|t| t.name.clone()).collect()
+}
+fn index(tracks: &[Track], id: i32) -> i32 {
+    tracks
+        .iter()
+        .position(|t| t.id == id)
+        .map_or(-1, |i| i as i32)
+}
+
+fn send(ui: &Weak<AppWindow>, f: impl FnOnce(AppWindow) + Send + 'static) {
+    let _ = ui.upgrade_in_event_loop(f);
+}
+
+impl Playback {
+    pub fn visible(&self) -> bool {
+        self.visible
+    }
+
+    pub fn ticking(&self) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|item| !item.paused || item.changed.elapsed() < Duration::from_millis(650))
+    }
+
+    pub fn open(
+        &mut self,
+        db: &Db,
+        root: Option<&SavedLibraryRoot>,
+        worker: Option<&IndexerController>,
+        ui: &Weak<AppWindow>,
+        id: i64,
+    ) -> Result<()> {
+        self.visible = true;
+        let video = db
+            .video_card(id)?
+            .ok_or_else(|| io::Error::other("Нет записи видео"))?;
+        let next = db.next_video_in_folder(id)?;
+        let title = video.title;
+        send(ui, move |w| {
+            w.set_player_title(title.into());
+            w.set_has_next(next.is_some());
+            w.set_player_error("".into());
+            w.set_player_frame(Image::default());
+            w.set_has_frame(false);
+            w.set_audio_tracks(Default::default());
+            w.set_subtitle_tracks(Default::default());
+            w.set_playback(PlaybackInfo {
+                duration: duration(video.duration_ms.unwrap_or_default()).into(),
+                elapsed: duration(0).into(),
+                volume: 100,
+                rate: 1,
+                ..Default::default()
+            });
+            w.invoke_show_player();
+        });
+        if let Some(worker) = worker
+            && !worker.pause_for_playback(Duration::from_secs(5))
+        {
+            return Err(io::Error::other("Индексация ещё не остановлена").into());
+        }
+        let Some(VolumeStatus::Available(path)) = root.map(volume::resolve_root_path) else {
+            return Err(io::Error::other("Диск отключён").into());
+        };
+        let source = player::resolve_video(&path, &video.rel_path)?;
+        let position = video
+            .position_ms
+            .filter(|ms| *ms > 0 && video.duration_ms.is_none_or(|d| d <= 0 || *ms < d))
+            .unwrap_or_default();
+        if self.engine.is_none() {
+            self.engine = Some(VlcPlayer::new()?);
+        }
+        let engine = self.engine.as_mut().unwrap();
+        engine.open_file(&source, position)?;
+        let now = Instant::now();
+        self.current = Some(Item {
+            id,
+            next,
+            position,
+            seek_started: (position > 0).then_some(now),
+            last_save: now,
+            opened: now,
+            changed: now,
+            last_info: None,
+            last_track_read: None,
+            audio: vec![],
+            subtitles: vec![],
+            received_frame: false,
+            paused: false,
+        });
+        Ok(())
+    }
+
+    fn save(&mut self, db: &Db) -> Result<()> {
+        if let (Some(item), Some(p)) = (&mut self.current, &self.engine) {
+            item.observe_time(p.position_ms());
+            if item.received_frame && p.is_ended() {
+                db.clear_position(item.id)?;
+            } else if item.received_frame && item.position > 0 {
+                db.save_position(item.id, item.position)?;
+            }
+            item.last_save = Instant::now();
+        }
+        Ok(())
+    }
+
+    pub fn command(&mut self, db: &Db, op: PlayerAction, value: f32) -> Result<Option<i64>> {
+        let (Some(item), Some(engine)) = (&mut self.current, &mut self.engine) else {
+            return Ok(None);
+        };
+        item.changed = Instant::now();
+        item.last_info = None;
+        match op {
+            PlayerAction::Next => {
+                let next = item.next;
+                self.save(db)?;
+                if next.is_some() {
+                    self.current = None;
+                }
+                return Ok(next);
+            }
+            PlayerAction::Toggle => {
+                if engine.state() == State::Playing {
+                    engine.toggle_pause();
+                    self.save(db)?;
+                } else if engine.state() == State::Paused {
+                    engine.toggle_pause();
+                }
+            }
+            PlayerAction::Seek | PlayerAction::Skip => {
+                let len = engine.duration_ms();
+                if len > 0 {
+                    let time = if op == PlayerAction::Seek {
+                        (value.clamp(0., 1.) as f64 * len as f64) as i64
+                    } else {
+                        item.observe_time(engine.position_ms());
+                        item.position.saturating_add((value * 1000.) as i64)
+                    };
+                    let pos = time.clamp(0, len.saturating_sub(1));
+                    engine.seek_ms(pos);
+                    item.position = pos;
+                    item.seek_started = Some(Instant::now());
+                    if pos == 0 {
+                        db.clear_position(item.id)?
+                    } else {
+                        db.save_position(item.id, pos)?
+                    }
+                    item.last_save = Instant::now();
+                }
+            }
+            PlayerAction::Volume => {
+                engine.set_volume(value as i32);
+            }
+            PlayerAction::Speed => {
+                if let Some(rate) = RATES.get(value as usize) {
+                    engine.set_rate(*rate);
+                }
+            }
+            PlayerAction::Audio => {
+                if let Some(t) = item.audio.get(value as usize) {
+                    engine.set_audio_track(t.id);
+                }
+            }
+            PlayerAction::Subtitles => {
+                if let Some(t) = item.subtitles.get(value as usize) {
+                    engine.set_subtitle_track(t.id);
+                }
+            }
+            PlayerAction::Back | PlayerAction::Fullscreen => {}
+        }
+        Ok(None)
+    }
+
+    pub fn tick(&mut self, db: &Db, ui: &Weak<AppWindow>) -> Result<Advance> {
+        let (Some(item), Some(p)) = (&mut self.current, &self.engine) else {
+            return Ok(Advance::Stay);
+        };
+        let state = p.state();
+        if state == State::Failed
+            || (!item.received_frame && item.opened.elapsed() > Duration::from_secs(15))
+        {
+            return Err(io::Error::other("Не удалось декодировать видео").into());
+        }
+        // Never allow an unbounded queue of decoded buffers if Slint is busy.
+        if !self.frame_queued.load(Ordering::Acquire)
+            && let Some(frame) = p.take_frame()
+        {
+            item.received_frame = true;
+            let queued = self.frame_queued.clone();
+            queued.store(true, Ordering::Release);
+            send(ui, move |w| {
+                w.set_player_frame(Image::from_rgba8(frame));
+                w.set_has_frame(true);
+                queued.store(false, Ordering::Release);
+            });
+        }
+        if state == State::Ended {
+            if !item.received_frame {
+                return Err(io::Error::other("Нет видеокадров").into());
+            }
+            db.clear_position(item.id)?;
+            let next = item.next;
+            self.current = None;
+            return Ok(next.map_or(Advance::Close, Advance::Play));
+        }
+        let paused = state == State::Paused;
+        let pausing = paused && !item.paused;
+        if item
+            .last_info
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(125))
+            && paused == item.paused
+        {
+            return Ok(Advance::Stay);
+        }
+        item.paused = paused;
+        item.last_info = Some(Instant::now());
+        item.observe_time(p.position_ms());
+        let length = p.duration_ms().max(0);
+        if matches!(state, State::Playing | State::Paused)
+            && (item
+                .last_track_read
+                .is_none_or(|at| at.elapsed() > Duration::from_secs(1))
+                || item.audio.is_empty() && item.opened.elapsed().as_secs() < 2)
+        {
+            item.last_track_read = Some(Instant::now());
+            let audio = p.audio_tracks();
+            let subtitles = p.subtitle_tracks();
+            if audio != item.audio || subtitles != item.subtitles {
+                item.audio = audio;
+                item.subtitles = subtitles;
+                let (a, s) = (names(&item.audio), names(&item.subtitles));
+                send(ui, move |w| {
+                    w.set_audio_tracks(
+                        a.into_iter()
+                            .map(SharedString::from)
+                            .collect::<Vec<_>>()
+                            .as_slice()
+                            .into(),
+                    );
+                    w.set_subtitle_tracks(
+                        s.into_iter()
+                            .map(SharedString::from)
+                            .collect::<Vec<_>>()
+                            .as_slice()
+                            .into(),
+                    );
+                });
+            }
+        }
+        let volume = p.volume().clamp(0, 100);
+        let rate = RATES
+            .iter()
+            .position(|v| (*v - p.rate()).abs() < 0.01)
+            .unwrap_or(1) as i32;
+        let audio = index(&item.audio, p.audio_track());
+        let subtitle = index(&item.subtitles, p.subtitle_track());
+        let position = item.position;
+        send(ui, move |w| {
+            w.set_playback(PlaybackInfo {
+                elapsed: duration(position).into(),
+                duration: duration(length).into(),
+                fraction: if length > 0 {
+                    (position as f32 / length as f32).clamp(0., 1.)
+                } else {
+                    0.
+                },
+                playing: state == State::Playing,
+                paused,
+                volume,
+                rate,
+                audio,
+                subtitle,
+            })
+        });
+        if pausing || (!paused && item.last_save.elapsed() >= Duration::from_secs(3)) {
+            self.save(db)?;
+        }
+        Ok(Advance::Stay)
+    }
+
+    pub fn failed(&mut self, db: &Db, worker: Option<&IndexerController>, ui: &Weak<AppWindow>) {
+        let _ = self.stop(db, worker);
+        self.visible = true;
+        send(ui, |w| {
+            w.set_player_error(
+                "Не удалось открыть видео. Проверьте файл и подключение диска.".into(),
+            );
+            w.set_has_next(false);
+            w.set_has_frame(false);
+            w.set_player_frame(Image::default());
+            w.invoke_show_player();
+        });
+    }
+
+    fn stop(&mut self, db: &Db, worker: Option<&IndexerController>) -> Result<()> {
+        let saved = self.save(db);
+        self.current = None;
+        self.engine.take();
+        self.visible = false;
+        if let Some(worker) = worker {
+            worker.set_player_active(false);
+        }
+        saved
+    }
+
+    pub fn close(
+        &mut self,
+        db: &Db,
+        worker: Option<&IndexerController>,
+        ui: &Weak<AppWindow>,
+    ) -> Result<()> {
+        let result = self.stop(db, worker);
+        send(ui, |w| {
+            if w.get_fullscreen_mode() {
+                w.window().set_fullscreen(false);
+            }
+            w.set_fullscreen_mode(false);
+            w.set_has_frame(false);
+            w.set_player_frame(Image::default());
+            w.invoke_hide_player();
+        });
+        result
+    }
+}
+pub enum Advance {
+    Stay,
+    Play(i64),
+    Close,
+}

@@ -1,0 +1,334 @@
+mod frames;
+mod vlc_ffi;
+
+use crate::{scanner, volume};
+pub use frames::Frame;
+use std::{
+    ffi::{CStr, CString},
+    fs::File,
+    io::{self, Read},
+    path::{Path, PathBuf},
+    ptr,
+};
+use vlc_ffi as ffi;
+
+pub const RATES: [f32; 5] = [0.5, 1.0, 1.25, 1.5, 2.0];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Track {
+    pub id: i32,
+    pub name: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Opening,
+    Playing,
+    Paused,
+    Ended,
+    Failed,
+}
+
+pub struct VlcPlayer {
+    api: &'static ffi::Api,
+    instance: *mut ffi::Instance,
+    player: *mut ffi::Player,
+    // Address passed to VLC must remain stable if VlcPlayer moves.
+    mailbox: Box<frames::Mailbox>,
+}
+
+fn invalid() -> io::Error {
+    io::Error::other("Файл недоступен или его формат не поддерживается")
+}
+
+pub fn resolve_video(root: &Path, rel_path: &str) -> io::Result<PathBuf> {
+    volume::check_local_path(root)?;
+    let root = root.canonicalize()?;
+    Ok(scanner::source_file(&root, rel_path)?.0)
+}
+
+fn file_uri(path: &Path) -> io::Result<CString> {
+    let s = path.to_str().ok_or_else(invalid)?;
+    let mut uri = String::from("file://");
+    // vlc_uri2path removes one leading slash on Windows. Keep the UTF-16
+    // extended path prefix encoded so '?' cannot begin a URI query.
+    #[cfg(windows)]
+    uri.push('/');
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~/:".contains(&b) {
+            uri.push(b as char)
+        } else {
+            const HEX: &[u8] = b"0123456789ABCDEF";
+            uri.push('%');
+            uri.push(HEX[(b >> 4) as usize] as char);
+            uri.push(HEX[(b & 15) as usize] as char);
+        }
+    }
+    Ok(CString::new(uri)?)
+}
+
+/// Accept only the specified local containers. Never let a renamed playlist
+/// choose its own demuxer. The runtime has no playlist or network plugins.
+fn input(path: &Path) -> io::Result<(CString, &'static CStr)> {
+    volume::check_local_path(path)?;
+    if !path.is_absolute() || path.canonicalize()? != path || !path.is_file() {
+        return Err(invalid());
+    }
+    let mut header = [0u8; 564];
+    let mut file = File::open(path)?;
+    let n = file.read(&mut header)?;
+    let h = &header[..n];
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .ok_or_else(invalid)?
+        .to_ascii_lowercase();
+    let demux = match ext.as_str() {
+        "mp4" | "m4v" | "mov"
+            if matches!(
+                h.get(4..8),
+                Some(
+                    b"ftyp"
+                        | b"moov"
+                        | b"mdat"
+                        | b"free"
+                        | b"wide"
+                        | b"skip"
+                        | b"styp"
+                        | b"pnot"
+                        | b"uuid"
+                )
+            ) =>
+        {
+            c":demux=mp4"
+        }
+        "mkv" | "webm" if h.starts_with(b"\x1a\x45\xdf\xa3") => c":demux=mkv",
+        "avi" if h.starts_with(b"RIFF") && h.get(8..12) == Some(b"AVI ") => c":demux=avi",
+        "wmv"
+            if h.starts_with(
+                b"\x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9\x00\xaa\x00\x62\xce\x6c",
+            ) =>
+        {
+            c":demux=asf"
+        }
+        "ts" if [(0, 188), (4, 192), (0, 204)]
+            .into_iter()
+            .any(|(i, stride)| (0..3).all(|n| h.get(i + stride * n) == Some(&0x47))) =>
+        {
+            c":demux=ts"
+        }
+        "flv" if h.starts_with(b"FLV\x01") => c":demux=avformat",
+        _ => return Err(invalid()),
+    };
+    Ok((file_uri(path)?, demux))
+}
+
+impl VlcPlayer {
+    pub fn new() -> io::Result<Self> {
+        let api = ffi::api()?;
+        // avformat is used solely for FLV. All other demuxers are explicitly
+        // selected by input(). Do not scan for external subtitles/segments.
+        let args = [
+            #[cfg(windows)]
+            c"--aout=directsound",
+            c"--ignore-config",
+            c"--no-plugins-cache",
+            c"--no-metadata-network-access",
+            c"--no-auto-preparse",
+            c"--no-video-title-show",
+            c"--no-sub-autodetect-file",
+            c"--no-lua",
+            c"--no-mkv-preload-local-dir",
+            c"--no-mkv-use-ordered-chapters",
+            c"--no-mkv-use-chapter-codec",
+            c"--avformat-format=flv",
+            c"--no-osd",
+            c"--no-playlist-autostart",
+            c"--no-input-record-native",
+        ]
+        .map(CStr::as_ptr);
+        let instance = unsafe { (api.new)(args.len() as i32, args.as_ptr()) };
+        if instance.is_null() {
+            return Err(io::Error::other("Не удалось запустить LibVLC"));
+        }
+        let player = unsafe { (api.media_player_new)(instance) };
+        if player.is_null() {
+            unsafe { (api.release)(instance) };
+            return Err(io::Error::other("Не удалось создать плеер"));
+        }
+        let mut mailbox = Box::<frames::Mailbox>::default();
+        unsafe {
+            (api.video_set_callbacks)(
+                player,
+                frames::lock,
+                None,
+                frames::display,
+                ptr::from_mut(&mut *mailbox).cast(),
+            );
+            (api.video_set_format_callbacks)(player, frames::setup, frames::cleanup);
+        }
+        Ok(Self {
+            api,
+            instance,
+            player,
+            mailbox,
+        })
+    }
+
+    pub fn open_file(&mut self, path: &Path, start_pos_ms: i64) -> io::Result<()> {
+        let (uri, demux) = input(path)?;
+        let media = unsafe { (self.api.media_new_location)(self.instance, uri.as_ptr()) };
+        if media.is_null() {
+            return Err(invalid());
+        }
+        // Options are constants or an integer from SQLite. No path, tag or
+        // language name is interpolated into a VLC option.
+        unsafe {
+            (self.api.media_add_option)(media, demux.as_ptr());
+            if start_pos_ms > 0 {
+                let start = CString::new(format!(
+                    ":start-time={}.{:03}",
+                    start_pos_ms / 1000,
+                    start_pos_ms % 1000
+                ))
+                .unwrap();
+                (self.api.media_add_option)(media, start.as_ptr());
+            }
+            (self.api.media_player_stop)(self.player);
+            self.take_frame();
+            (self.api.media_player_set_media)(self.player, media);
+            (self.api.media_release)(media);
+            if (self.api.media_player_play)(self.player) != 0 {
+                return Err(invalid());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn state(&self) -> State {
+        match unsafe { (self.api.media_player_get_state)(self.player) } {
+            ffi::PLAYING => State::Playing,
+            ffi::PAUSED => State::Paused,
+            ffi::ENDED => State::Ended,
+            ffi::ERROR => State::Failed,
+            _ => State::Opening,
+        }
+    }
+    pub fn is_ended(&self) -> bool {
+        self.state() == State::Ended
+    }
+    pub fn take_frame(&self) -> Option<Frame> {
+        self.mailbox
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    }
+    pub fn position_ms(&self) -> i64 {
+        unsafe { (self.api.media_player_get_time)(self.player) }
+    }
+    pub fn duration_ms(&self) -> i64 {
+        unsafe { (self.api.media_player_get_length)(self.player) }
+    }
+    pub fn toggle_pause(&mut self) {
+        let pause = self.state() != State::Paused;
+        unsafe { (self.api.media_player_set_pause)(self.player, i32::from(pause)) }
+    }
+    pub fn seek_ms(&mut self, pos: i64) {
+        let end = self.duration_ms();
+        if end > 0 {
+            unsafe { (self.api.media_player_set_time)(self.player, pos.clamp(0, end)) }
+        }
+    }
+    pub fn volume(&self) -> i32 {
+        unsafe { (self.api.audio_get_volume)(self.player) }
+    }
+    pub fn set_volume(&mut self, v: i32) -> bool {
+        unsafe { (self.api.audio_set_volume)(self.player, v.clamp(0, 100)) == 0 }
+    }
+    pub fn rate(&self) -> f32 {
+        unsafe { (self.api.media_player_get_rate)(self.player) }
+    }
+    pub fn set_rate(&mut self, v: f32) -> bool {
+        RATES.contains(&v) && unsafe { (self.api.media_player_set_rate)(self.player, v) == 0 }
+    }
+    pub fn audio_track(&self) -> i32 {
+        unsafe { (self.api.audio_get_track)(self.player) }
+    }
+    pub fn subtitle_track(&self) -> i32 {
+        unsafe { (self.api.video_get_spu)(self.player) }
+    }
+    pub fn audio_tracks(&self) -> Vec<Track> {
+        self.tracks(self.api.audio_get_track_description)
+            .into_iter()
+            .filter(|t| t.id >= 0)
+            .collect()
+    }
+    pub fn subtitle_tracks(&self) -> Vec<Track> {
+        let mut tracks = self.tracks(self.api.video_get_spu_description);
+        tracks.retain(|t| t.id >= 0);
+        tracks.insert(
+            0,
+            Track {
+                id: -1,
+                name: "Выключены".into(),
+            },
+        );
+        tracks
+    }
+    pub fn set_audio_track(&mut self, id: i32) -> bool {
+        self.audio_tracks().iter().any(|t| t.id == id)
+            && unsafe { (self.api.audio_set_track)(self.player, id) == 0 }
+    }
+    pub fn set_subtitle_track(&mut self, id: i32) -> bool {
+        self.subtitle_tracks().iter().any(|t| t.id == id)
+            && unsafe { (self.api.video_set_spu)(self.player, id) == 0 }
+    }
+    fn tracks(
+        &self,
+        get: unsafe extern "C" fn(*mut ffi::Player) -> *mut ffi::Description,
+    ) -> Vec<Track> {
+        let mut out = Vec::new();
+        // VLC owns a linked list until track_description_list_release. Copy
+        // its strings while live and never retain the C pointers in the UI.
+        unsafe {
+            let head = get(self.player);
+            let mut item = head;
+            while !item.is_null() && out.len() < 1024 {
+                let node = &*item;
+                let name = if node.name.is_null() {
+                    String::new()
+                } else {
+                    CStr::from_ptr(node.name)
+                        .to_string_lossy()
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .take(180)
+                        .collect()
+                };
+                out.push(Track {
+                    id: node.id,
+                    name: if name.is_empty() {
+                        format!("Дорожка {}", node.id)
+                    } else {
+                        name
+                    },
+                });
+                item = node.next;
+            }
+            if !head.is_null() {
+                (self.api.track_description_list_release)(head)
+            }
+        }
+        out
+    }
+}
+impl Drop for VlcPlayer {
+    fn drop(&mut self) {
+        // Synchronous stop joins the vout before the opaque mailbox is dropped.
+        unsafe {
+            (self.api.media_player_stop)(self.player);
+            (self.api.media_player_release)(self.player);
+            (self.api.release)(self.instance);
+        }
+    }
+}

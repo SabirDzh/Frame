@@ -1,4 +1,6 @@
 import { Theme, Action, Tab } from "common.slint";
+import { PlayerAction, PlayerView, PlaybackInfo } from "player_view.slint";
+export { PlayerAction, PlaybackInfo }
 import { Feed, VideoData } from "feed.slint";
 import { FolderTile, FolderData, Crumb, Breadcrumbs, Picker } from "folders.slint";
 export { VideoData, FolderData, Crumb }
@@ -39,6 +41,20 @@ export component AppWindow inherits Window {
     callback browse(int);
     callback toggle-pause();
     callback check-volume();
+    callback play(string);
+    callback control(PlayerAction,float);
+    in property <PlaybackInfo> playback;
+    in property <string> player-title;
+    in property <string> player-error;
+    in property <image> player-frame;
+    in property <bool> has-frame;
+    in property <bool> has-next;
+    in property <bool> fullscreen-mode;
+    in property <[string]> audio-tracks;
+    in property <[string]> subtitle-tracks;
+    in-out property <bool> in-player;
+    public function show-player() { root.in-player = true; player.activate(); }
+    public function hide-player() { root.in-player = false; surface.focus(); }
     function refresh() { self.query(self.section, self.directory, self.search, self.by-name); }
     function open-picker() {
         surface.focus();
@@ -254,12 +270,13 @@ export component AppWindow inherits Window {
         navigate(path) => { root.directory = path; root.refresh(); }
     }
     grid := Feed {
-        visible: root.has-source;
+        visible: root.has-source && !root.in-player;
         x: root.margin; width: root.body-width;
         y: root.section == 1 ? 246px : 210px;
         height: parent.height - self.y;
         cards: root.cards; folders: root.folders;
         continuing: root.section == 2;
+        play(key) => { if !root.offline { root.play(key); } else { root.check-volume(); } }
         enter(name) => {
             root.directory = root.directory == "" ? name : root.directory + "/" + name;
             root.refresh();
@@ -324,5 +341,14 @@ export component AppWindow inherits Window {
         location: root.location; entries: root.choices; error: root.choose-error; busy: root.browsing;
         browse(index) => { root.browsing = true; root.browse(index); }
         cancel => { root.choosing = false; }
+    }
+    player := PlayerView {
+        visible: root.in-player;
+        info: root.playback; video-title: root.player-title;
+        frame: root.player-frame; has-frame: root.has-frame;
+        has-next: root.has-next; full: root.fullscreen-mode;
+        audio-tracks: root.audio-tracks; subtitle-tracks: root.subtitle-tracks;
+        error: root.player-error;
+        action(op,value) => { root.control(op,value); }
     }
 }

@@ -11,7 +11,7 @@ pub const PAGE: usize = 100;
 const CACHE_PAGES: usize = 3;
 pub type Pixels = SharedPixelBuffer<Rgb8Pixel>;
 
-fn duration(ms: i64) -> String {
+pub fn duration(ms: i64) -> String {
     let n = ms.max(0) / 1000;
     format!("{:02}:{:02}:{:02}", n / 3600, n / 60 % 60, n % 60)
 }
@@ -34,6 +34,7 @@ impl Tile {
             id: card.id,
             image_name: card.thumb_path,
             data: VideoData {
+                key: card.id.to_string().into(),
                 title: card.title.into(),
                 folder: if card.rel_dir.is_empty() {
                     root.into()

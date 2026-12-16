@@ -3,6 +3,7 @@ import { Theme } from "common.slint";
 import { FolderTile, FolderData } from "folders.slint";
 
 export struct VideoData {
+    key: string,
     title: string,
     folder: string,
     duration: string,
@@ -13,6 +14,10 @@ export struct VideoData {
 }
 
 component VideoTile inherits Rectangle {
+    callback play();
+    accessible-role: button;
+    accessible-label: "Смотреть " + video.title;
+    accessible-action-default => { root.play(); }
     in property <VideoData> video;
     in property <bool> continuing;
     art := Rectangle {
@@ -50,6 +55,13 @@ component VideoTile inherits Rectangle {
                 font-size: 12px; font-weight: 600; color: #ffffff;
             }
         }
+        if hit.has-hover && root.video.key != "": Rectangle {
+            background: #00000028;
+            Rectangle {
+                height: 46px; width: 46px; border-radius: 23px; background: Theme.mint;
+                Image { width: 23px; height: 23px; colorize: #09271f; source: @image-url("icons/play.svg"); }
+            }
+        }
         if root.continuing && root.video.fraction > 0: Rectangle {
             height: 4px; y: parent.height - self.height;
             background: #ffffff44;
@@ -72,6 +84,12 @@ component VideoTile inherits Rectangle {
         text: root.video.folder; color: Theme.muted; font-size: 13px;
         overflow: elide;
     }
+    hit := TouchArea {
+        height: art.height + 53px; y: 0px;
+        enabled: root.video.key != "";
+        mouse-cursor: pointer;
+        clicked => { root.play(); }
+    }
 }
 
 export component Feed inherits Rectangle {
@@ -79,6 +97,7 @@ export component Feed inherits Rectangle {
     in property <[FolderData]> folders;
     in property <bool> continuing;
     callback enter(string);
+    callback play(string);
     public function rewind() { list.content-y = 0px; }
     private property <int> columns: max(2, floor((self.width + 20px) / 274px));
     private property <length> tile-width: floor((self.width - (columns - 1) * 20px) / columns / 1px) * 1px;
@@ -104,6 +123,7 @@ export component Feed inherits Rectangle {
                     width: root.tile-width; height: parent.height;
                     video: root.cards[(i - root.folder-rows) * root.columns + j];
                     continuing: root.continuing;
+                    play => { root.play(self.video.key); }
                 }
             }
         }

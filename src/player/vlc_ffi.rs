@@ -1,0 +1,233 @@
+//! Only the LibVLC 3.0.24 calls used by this player. Signatures follow
+//! sdk/include/vlc/{libvlc,libvlc_media,libvlc_media_player}.h.
+//! Load from the private runtime directory, never PATH or the input directory.
+use std::{
+    ffi::{CStr, c_char, c_int, c_uint, c_void},
+    io,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
+
+#[repr(C)]
+pub struct Instance {
+    _opaque: [u8; 0],
+}
+#[repr(C)]
+pub struct Media {
+    _opaque: [u8; 0],
+}
+#[repr(C)]
+pub struct Player {
+    _opaque: [u8; 0],
+}
+#[repr(C)]
+pub struct Description {
+    pub id: c_int,
+    pub name: *mut c_char,
+    pub next: *mut Self,
+}
+pub type Opaque = *mut c_void;
+type Setup = unsafe extern "C" fn(
+    *mut Opaque,
+    *mut c_char,
+    *mut c_uint,
+    *mut c_uint,
+    *mut c_uint,
+    *mut c_uint,
+) -> c_uint;
+type Cleanup = unsafe extern "C" fn(Opaque);
+type Lock = unsafe extern "C" fn(Opaque, *mut Opaque) -> Opaque;
+type Unlock = unsafe extern "C" fn(Opaque, Opaque, *const Opaque);
+type Display = unsafe extern "C" fn(Opaque, Opaque);
+
+pub const PLAYING: c_int = 3;
+pub const PAUSED: c_int = 4;
+pub const ENDED: c_int = 6;
+pub const ERROR: c_int = 7;
+
+macro_rules! bindings {
+    ($($name:ident($($arg:ty),*) $(-> $ret:ty)?;)+) => {
+        pub struct Api {
+            $(pub $name:unsafe extern "C" fn($($arg),*) $(-> $ret)?,)+
+        }
+        impl Api {
+            fn load()->io::Result<Self>{
+                let handle=loader::load(&runtime_dir()?)?;
+                // Each exported function is resolved once. The loaded modules
+                // stay resident until process exit, including during callbacks.
+                let api=Self {
+                    $($name:unsafe{
+                        std::mem::transmute::<Opaque,unsafe extern "C" fn($($arg),*) $(-> $ret)?>(
+                            loader::symbol(handle,CStr::from_bytes_with_nul(concat!("libvlc_",stringify!($name),"\0").as_bytes()).unwrap())?
+                        )
+                    },)+
+                };
+                let ptr=unsafe{(api.get_version)()};
+                if ptr.is_null() || unsafe{CStr::from_ptr(ptr)}.to_bytes().split(|b|*b==b' ').next()!=Some(b"3.0.24") {
+                    return Err(io::Error::other("Требуется LibVLC 3.0.24"));
+                }
+                Ok(api)
+            }
+        }
+    };
+}
+
+bindings! {
+    get_version()->*const c_char;
+    new(c_int,*const *const c_char)->*mut Instance;
+    release(*mut Instance);
+    media_new_location(*mut Instance,*const c_char)->*mut Media;
+    media_add_option(*mut Media,*const c_char);
+    media_release(*mut Media);
+    media_player_new(*mut Instance)->*mut Player;
+    media_player_release(*mut Player);
+    media_player_set_media(*mut Player,*mut Media);
+    media_player_play(*mut Player)->c_int;
+    media_player_stop(*mut Player);
+    media_player_set_pause(*mut Player,c_int);
+    media_player_get_state(*mut Player)->c_int;
+    media_player_get_length(*mut Player)->i64;
+    media_player_get_time(*mut Player)->i64;
+    media_player_set_time(*mut Player,i64);
+    media_player_get_rate(*mut Player)->f32;
+    media_player_set_rate(*mut Player,f32)->c_int;
+    audio_set_volume(*mut Player,c_int)->c_int;
+    audio_get_volume(*mut Player)->c_int;
+    audio_get_track_description(*mut Player)->*mut Description;
+    audio_get_track(*mut Player)->c_int;
+    audio_set_track(*mut Player,c_int)->c_int;
+    video_get_spu_description(*mut Player)->*mut Description;
+    video_get_spu(*mut Player)->c_int;
+    video_set_spu(*mut Player,c_int)->c_int;
+    track_description_list_release(*mut Description);
+    video_set_callbacks(*mut Player,Lock,Option<Unlock>,Display,Opaque);
+    video_set_format_callbacks(*mut Player,Setup,Cleanup);
+}
+
+pub fn api() -> io::Result<&'static Api> {
+    static API: OnceLock<Result<Api, String>> = OnceLock::new();
+    API.get_or_init(|| Api::load().map_err(|e| e.to_string()))
+        .as_ref()
+        .map_err(|s| io::Error::other(s.clone()))
+}
+
+fn runtime_dir() -> io::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    let bin = exe
+        .parent()
+        .ok_or_else(|| io::Error::other("Нет папки приложения"))?;
+    #[cfg(target_os = "macos")]
+    let dir = bin
+        .parent()
+        .ok_or_else(|| io::Error::other("Нет пакета приложения"))?
+        .join("Frameworks");
+    #[cfg(windows)]
+    let dir = bin.join("tools/vlc");
+    #[cfg(debug_assertions)]
+    let dir = if dir.is_dir() {
+        dir
+    } else {
+        let base = std::env::var_os("LVL_TEST_VLC")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("target/libvlc")
+                    .join(std::env::consts::OS)
+            });
+        if cfg!(windows) {
+            base.join("tools/vlc")
+        } else {
+            base
+        }
+    };
+    crate::volume::check_local_path(&dir)?;
+    if std::env::var_os("VLC_PLUGIN_PATH").is_some_and(|p| !p.is_empty()) {
+        return Err(io::Error::other("Отключите внешние модули VLC_PLUGIN_PATH"));
+    }
+    let dir = dir.canonicalize()?;
+    let plugins = if cfg!(windows) {
+        dir.join("plugins")
+    } else {
+        dir.join("vlc/plugins")
+    };
+    if plugins.canonicalize()? != plugins {
+        return Err(io::Error::other("Некорректная папка модулей VLC"));
+    }
+    for file in ["libvlc", "libvlccore"] {
+        let path = dir.join(format!("{file}.{}", std::env::consts::DLL_EXTENSION));
+        let meta = path.symlink_metadata()?;
+        if !meta.is_file() || crate::volume::is_link(&meta) {
+            return Err(io::Error::other("Неверный файл LibVLC"));
+        }
+    }
+    Ok(dir)
+}
+
+#[cfg(target_os = "macos")]
+mod loader {
+    use super::*;
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    unsafe extern "C" {
+        fn dlopen(name: *const c_char, flags: c_int) -> Opaque;
+        fn dlsym(lib: Opaque, symbol: *const c_char) -> Opaque;
+        fn dlerror() -> *const c_char;
+    }
+    fn error() -> io::Error {
+        let why = unsafe { dlerror() };
+        if why.is_null() {
+            io::Error::other("Ошибка загрузки LibVLC")
+        } else {
+            io::Error::other(unsafe { CStr::from_ptr(why) }.to_string_lossy().to_string())
+        }
+    }
+    pub fn load(dir: &Path) -> io::Result<Opaque> {
+        let mut handle = std::ptr::null_mut();
+        for lib in ["libvlccore.dylib", "libvlc.dylib"] {
+            let path = CString::new(dir.join(lib).as_os_str().as_bytes())?;
+            // RTLD_NOW | RTLD_LOCAL. The second library refers to the first via @rpath.
+            handle = unsafe { dlopen(path.as_ptr(), 2 | 4) };
+            if handle.is_null() {
+                return Err(error());
+            }
+        }
+        Ok(handle)
+    }
+    pub fn symbol(lib: Opaque, name: &CStr) -> io::Result<Opaque> {
+        let p = unsafe { dlsym(lib, name.as_ptr()) };
+        if p.is_null() { Err(error()) } else { Ok(p) }
+    }
+}
+
+#[cfg(windows)]
+mod loader {
+    use super::*;
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LoadLibraryExW(name: *const u16, file: Opaque, flags: u32) -> Opaque;
+        fn GetProcAddress(lib: Opaque, name: *const c_char) -> Opaque;
+    }
+    pub fn load(dir: &Path) -> io::Result<Opaque> {
+        let path: Vec<u16> = dir
+            .join("libvlc.dll")
+            .as_os_str()
+            .encode_wide()
+            .chain([0])
+            .collect();
+        // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32
+        let handle = unsafe { LoadLibraryExW(path.as_ptr(), std::ptr::null_mut(), 0x100 | 0x800) };
+        if handle.is_null() {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(handle)
+        }
+    }
+    pub fn symbol(lib: Opaque, name: &CStr) -> io::Result<Opaque> {
+        let p = unsafe { GetProcAddress(lib, name.as_ptr()) };
+        if p.is_null() {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(p)
+        }
+    }
+}

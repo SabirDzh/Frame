@@ -545,3 +545,109 @@ fn index_events_follow_commits_and_no_refresh_is_sent_for_cached_files() {
         worker.shutdown();
     }
 }
+
+#[test]
+fn playback_handshake_stops_indexing_and_keeps_manual_pause() {
+    let tmp = Temp::new();
+    let (source, paths, db) = new_library(&tmp);
+    fixture(&source.join("Тест.mp4"), false);
+    let worker = IndexerController::start(paths, tools()).unwrap();
+    assert!(worker.pause_for_playback(Duration::from_secs(8)));
+    assert_eq!(worker.state().phase, Phase::Paused);
+    let before = db.queue_counts().unwrap();
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(before, db.queue_counts().unwrap());
+    worker.pause_user();
+    worker.set_player_active(false);
+    assert!(worker.state().user_paused);
+    assert!(worker.pause_for_playback(Duration::from_secs(8)));
+    worker.set_player_active(false);
+    worker.resume_user();
+    wait_phase(&worker, Phase::Idle);
+    assert_eq!(db.queue_counts().unwrap().done, 1);
+    worker.shutdown();
+}
+
+#[test]
+fn libvlc_local_video_long_unicode_path_pause_seek_end_and_read_only() {
+    use local_video_library::player::{State, VlcPlayer, resolve_video};
+    let temp = Temp::new();
+    let mut folder = temp.path().to_path_buf();
+    for _ in 0..15 {
+        folder.push("Вложенный каталог");
+    }
+    fs::create_dir_all(&folder).unwrap();
+    let name = "Видео 100% # ' (1).mp4";
+    let path = folder.join(name);
+    fixture(&path, false);
+    let rel = path
+        .strip_prefix(temp.path())
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .replace('\\', "/");
+    assert!(rel.chars().count() > 260);
+    assert!(resolve_video(temp.path(), "../x.mp4").is_err());
+    let resolved = resolve_video(temp.path(), &rel).unwrap();
+    let before = fs::read(&path).unwrap();
+    let modified = path.metadata().unwrap().modified().unwrap();
+    let mut player = VlcPlayer::new().unwrap();
+    let renamed = folder.join("Ложный контейнер.mp4");
+    fs::write(&renamed, b"#EXTM3U\nother.mp4\n").unwrap();
+    assert!(player.open_file(&renamed, 0).is_err());
+    player.open_file(&resolved, 500).unwrap();
+    let start = Instant::now();
+    loop {
+        if let Some(frame) = player.take_frame() {
+            assert_eq!(frame.width(), 480);
+            assert!(frame.height() >= 270);
+            assert!(
+                frame
+                    .as_bytes()
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|p| p[0] > 100 && p[3] == 255)
+            );
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(12) && player.state() != State::Failed,
+            "no frames, {:?}",
+            player.state()
+        );
+        thread::sleep(Duration::from_millis(12));
+    }
+    player.toggle_pause();
+    let wait = |p: &VlcPlayer, expected: State| {
+        let start = Instant::now();
+        while p.state() != expected {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "expected {expected:?}, saw {:?}",
+                p.state()
+            );
+            thread::sleep(Duration::from_millis(15));
+        }
+    };
+    wait(&player, State::Paused);
+    player.seek_ms(1450);
+    let start = Instant::now();
+    while (player.position_ms() - 1450).abs() > 100 {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "seek to 1450 ms, got {}",
+            player.position_ms()
+        );
+        thread::sleep(Duration::from_millis(15));
+    }
+    assert!(player.set_rate(1.5));
+    assert!(!player.set_rate(10.));
+    assert!(!player.set_audio_track(100_000));
+    assert!(!player.set_subtitle_track(100_000));
+    player.toggle_pause();
+    wait(&player, State::Ended);
+    drop(player);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(path.metadata().unwrap().modified().unwrap(), modified);
+}

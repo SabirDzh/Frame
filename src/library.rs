@@ -168,7 +168,9 @@ impl Library {
         } else {
             0.
         };
-        let text = if paused {
+        let text = if state.as_ref().is_some_and(|s| s.player_active) {
+            "Индексация приостановлена".into()
+        } else if paused {
             format!("Пауза  ·  {completed} из {total}")
         } else if phase == Phase::Scanning {
             "Поиск видео…".into()
@@ -301,11 +303,14 @@ impl Library {
                     IndexEvent::Card(id) => self.send(move |w| Cards::with(&w, |m| m.refresh(id))),
                     IndexEvent::State => {
                         if let Some(worker) = &self.worker {
-                            match worker.state().phase {
+                            let state = worker.state();
+                            match state.phase {
                                 Phase::Disconnected => {
                                     self.mount = Some(VolumeStatus::Disconnected)
                                 }
-                                Phase::Paused if self.counts.pending == 0 => {
+                                Phase::Paused
+                                    if !state.player_active && self.counts.pending == 0 =>
+                                {
                                     self.counts = self.db.queue_counts()?;
                                     self.load_view(false)?;
                                 }
@@ -337,16 +342,99 @@ impl Library {
         self.status();
     }
 
+    fn leave_player(&mut self, playback: &mut super::playback::Playback) -> Result<()> {
+        playback.close(&self.db, self.worker.as_ref(), &self.ui)?;
+        if self.query.continuing {
+            self.load_view(false)?;
+        }
+        Ok(())
+    }
+
+    fn dispatch(
+        &mut self,
+        playback: &mut super::playback::Playback,
+        msg: Option<Request>,
+    ) -> Result<()> {
+        use super::{PlayerAction, playback::Advance};
+        let advance = match msg {
+            Some(Request::Play(id)) if !playback.visible() => Advance::Play(id),
+            Some(Request::Control(PlayerAction::Back, _)) => Advance::Close,
+            Some(Request::Control(op, value)) => playback
+                .command(&self.db, op, value)?
+                .map_or(Advance::Stay, Advance::Play),
+            Some(Request::Check) if playback.visible() => {
+                if self.mount != self.root.as_ref().map(volume::resolve_root_path) {
+                    self.leave_player(playback)?;
+                    self.check()?;
+                }
+                Advance::Stay
+            }
+            Some(Request::Browse(_) | Request::Toggle | Request::Filter(_))
+                if playback.visible() =>
+            {
+                Advance::Stay
+            }
+            Some(other) => {
+                self.handle(other)?;
+                Advance::Stay
+            }
+            None => Advance::Stay,
+        };
+        let advance = match advance {
+            Advance::Stay if playback.ticking() => playback.tick(&self.db, &self.ui)?,
+            other => other,
+        };
+        match advance {
+            Advance::Play(id) => playback.open(
+                &self.db,
+                self.root.as_ref(),
+                self.worker.as_ref(),
+                &self.ui,
+                id,
+            )?,
+            Advance::Close => self.leave_player(playback)?,
+            Advance::Stay => {}
+        }
+        Ok(())
+    }
+
     pub fn run(mut self, rx: Receiver<Request>) {
+        use std::{sync::mpsc::RecvTimeoutError, time::Duration};
+        let mut playback = super::playback::Playback::default();
         if self.start().is_err() {
             self.error();
         }
-        while let Ok(msg) = rx.recv() {
-            if matches!(msg, Request::Quit) {
+        loop {
+            let msg = if playback.ticking() {
+                match rx.recv_timeout(Duration::from_millis(12)) {
+                    Ok(msg) => Some(msg),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+            } else if let Ok(msg) = rx.recv() {
+                Some(msg)
+            } else {
+                break;
+            };
+            if matches!(msg, Some(Request::Quit)) {
                 break;
             }
-            if self.handle(msg).is_err() {
-                self.error();
+            if let Err(err) = self.dispatch(&mut playback, msg) {
+                eprintln!("Library: {err}");
+                if playback.visible() {
+                    playback.failed(&self.db, self.worker.as_ref(), &self.ui);
+                    let _ = self.check();
+                } else {
+                    self.error();
+                }
+            }
+        }
+        if playback.visible() {
+            if let Some(worker) = &self.worker {
+                worker.shutdown();
+            }
+            if let Err(e) = playback.close(&self.db, None, &self.ui) {
+                eprintln!("Playback: {e}");
             }
         }
         self.worker.take();

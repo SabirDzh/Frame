@@ -20,3 +20,27 @@ impl Db {
             .optional()?)
     }
 }
+
+impl Db {
+    pub fn clear_position(&self, video_id: i64) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM playback_progress WHERE video_id=?1",
+            params![video_id],
+        )?;
+        Ok(())
+    }
+
+    /// The order is identical to Sort::Title, including the tie-break for
+    /// duplicate titles and two files that only differ by their extension.
+    pub fn next_video_in_folder(&self, video_id: i64) -> Result<Option<i64>> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT n.id FROM videos v JOIN videos n ON n.rel_dir=v.rel_dir
+             WHERE v.id=?1 AND (n.title_fold,n.id)>(v.title_fold,v.id)
+             ORDER BY n.title_fold,n.id LIMIT 1",
+            )?
+            .query_row(params![video_id], |row| row.get(0))
+            .optional()?)
+    }
+}

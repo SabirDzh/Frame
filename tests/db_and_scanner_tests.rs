@@ -289,3 +289,42 @@ fn continue_feed_excludes_finished_and_unstarted_and_searches_titles() {
     let id = db.query_feed(&q).unwrap()[0].id;
     assert_eq!(db.video_card(id).unwrap().unwrap().title, "Ещё");
 }
+
+#[test]
+fn playback_and_next_video() {
+    let dir = Temp::new();
+    let file = dir.path().join("playback.sqlite");
+    let db = Db::open(&file).unwrap();
+    let add = |path: &str| db.upsert_scanned_file(path, 1, 1).unwrap();
+    let z = add("Сезон '1%_/финал.mkv");
+    let b = add("Сезон '1%_/Вторая.mp4");
+    let c = add("Сезон '1%_/вторая.avi");
+    let a = add("Сезон '1%_/введение.mov");
+    let alone = add("Сезон '1%_/Вложенная/вводная.ts");
+    add("Сезон '122/Версия.mp4");
+    let at_root = add("Начало.webm");
+    let after = add("Фильм.mkv");
+    assert_eq!(db.next_video_in_folder(a).unwrap(), Some(b));
+    assert_eq!(db.next_video_in_folder(b).unwrap(), Some(c));
+    assert_eq!(db.next_video_in_folder(c).unwrap(), Some(z));
+    assert_eq!(db.next_video_in_folder(z).unwrap(), None);
+    assert_eq!(db.next_video_in_folder(alone).unwrap(), None);
+    assert_eq!(db.next_video_in_folder(at_root).unwrap(), Some(after));
+    assert_eq!(db.next_video_in_folder(-1).unwrap(), None);
+    db.save_position(a, 9_123).unwrap();
+    db.save_position(b, 2_456).unwrap();
+    drop(db);
+    let db = Db::open(&file).unwrap();
+    assert_eq!(db.position(a).unwrap(), Some(9_123));
+    db.clear_position(a).unwrap();
+    assert_eq!(db.position(a).unwrap(), None);
+    assert_eq!(db.position(b).unwrap(), Some(2_456));
+    assert_eq!(
+        db.count_feed(&FeedQuery {
+            continuing: true,
+            ..Default::default()
+        })
+        .unwrap(),
+        1
+    );
+}

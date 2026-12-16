@@ -82,6 +82,7 @@ impl Shared {
             }
             if c.state.user_paused || c.state.player_active {
                 c.state.phase = Phase::Paused;
+                self.changed.notify_all();
             } else if let Some(active) = phase {
                 let changed = c.state.phase != active;
                 c.state.phase = active;
@@ -174,6 +175,7 @@ impl IndexerController {
                     _ => c.state.phase = Phase::Stopped,
                 }
                 (worker.notify)(IndexEvent::State);
+                worker.changed.notify_all();
             })?;
         Ok(Self {
             shared,
@@ -185,7 +187,7 @@ impl IndexerController {
         if !c.stop {
             f(&mut c);
         }
-        self.shared.changed.notify_one();
+        self.shared.changed.notify_all();
     }
     pub fn state(&self) -> IndexerState {
         self.shared.lock().state.clone()
@@ -204,6 +206,32 @@ impl IndexerController {
     }
     pub fn set_player_active(&self, active: bool) {
         self.update(|c| c.state.player_active = active);
+    }
+
+    /// Called off the GUI thread. A pause is acknowledged only after the
+    /// active FFmpeg process has exited and any SQLite write has finished.
+    pub fn pause_for_playback(&self, timeout: std::time::Duration) -> bool {
+        self.set_player_active(true);
+        let (control, _) = self
+            .shared
+            .changed
+            .wait_timeout_while(self.shared.lock(), timeout, |c| {
+                !c.stop
+                    && c.state.player_active
+                    && !matches!(
+                        c.state.phase,
+                        Phase::Paused | Phase::Stopped | Phase::Faulted
+                    )
+            })
+            .unwrap_or_else(|e| e.into_inner());
+        let paused = control.state.player_active
+            && !control.stop
+            && matches!(control.state.phase, Phase::Paused | Phase::Faulted);
+        drop(control);
+        if !paused {
+            self.set_player_active(false);
+        }
+        paused
     }
     pub fn request_scan(&self) {
         self.update(|c| {
