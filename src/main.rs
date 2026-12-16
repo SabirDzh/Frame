@@ -6,6 +6,7 @@ mod cards;
 mod library;
 mod picker;
 mod playback;
+mod timeline;
 mod volume_events;
 
 use cards::Cards;
@@ -47,9 +48,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     window.on_control(move |op, value| {
         if op == PlayerAction::Fullscreen {
             if let Some(window) = weak.upgrade() {
-                let full = !window.window().is_fullscreen();
-                window.window().set_fullscreen(full);
-                window.set_fullscreen_mode(full);
+                window
+                    .window()
+                    .set_fullscreen(!window.window().is_fullscreen());
             }
         } else {
             let _ = controls.send(Request::Control(op, value));

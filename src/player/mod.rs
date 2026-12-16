@@ -20,6 +20,11 @@ pub struct Track {
     pub name: String,
 }
 
+pub struct Chapter {
+    pub start_ms: i64,
+    pub title: String,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
     Opening,
@@ -137,6 +142,9 @@ impl VlcPlayer {
             c"--no-auto-preparse",
             c"--no-video-title-show",
             c"--no-sub-autodetect-file",
+            // VLC composites text onto the decoded image before Slint sees
+            // it. Leave room for the overlaid seek bar on standard video.
+            c"--sub-margin=64",
             c"--no-lua",
             c"--no-mkv-preload-local-dir",
             c"--no-mkv-use-ordered-chapters",
@@ -229,6 +237,31 @@ impl VlcPlayer {
     pub fn duration_ms(&self) -> i64 {
         unsafe { (self.api.media_player_get_length)(self.player) }
     }
+    /// Copy only timestamps and display text. A chapter selection is a local
+    /// time seek, never execution of a container's chapter commands.
+    pub fn chapters(&self) -> Vec<Chapter> {
+        let mut raw = ptr::null_mut();
+        let mut chapters = Vec::new();
+        unsafe {
+            let count =
+                (self.api.media_player_get_full_chapter_descriptions)(self.player, -1, &mut raw);
+            if count <= 0 || raw.is_null() {
+                return chapters;
+            }
+            if count <= 512 {
+                for &entry in std::slice::from_raw_parts(raw, count as usize) {
+                    if let Some(chapter) = entry.as_ref() {
+                        chapters.push(Chapter {
+                            start_ms: chapter.time_offset,
+                            title: display_name(chapter.name),
+                        });
+                    }
+                }
+            }
+            (self.api.chapter_descriptions_release)(raw, count as u32);
+        }
+        chapters
+    }
     pub fn toggle_pause(&mut self) {
         let pause = self.state() != State::Paused;
         unsafe { (self.api.media_player_set_pause)(self.player, i32::from(pause)) }
@@ -295,16 +328,7 @@ impl VlcPlayer {
             let mut item = head;
             while !item.is_null() && out.len() < 1024 {
                 let node = &*item;
-                let name = if node.name.is_null() {
-                    String::new()
-                } else {
-                    CStr::from_ptr(node.name)
-                        .to_string_lossy()
-                        .chars()
-                        .filter(|c| !c.is_control())
-                        .take(180)
-                        .collect()
-                };
+                let name = display_name(node.name);
                 out.push(Track {
                     id: node.id,
                     name: if name.is_empty() {
@@ -321,6 +345,20 @@ impl VlcPlayer {
         }
         out
     }
+}
+// The pointer is null or a live, NUL-terminated SDK string.
+unsafe fn display_name(name: *const std::ffi::c_char) -> String {
+    if name.is_null() {
+        return String::new();
+    }
+    unsafe { CStr::from_ptr(name) }
+        .to_string_lossy()
+        .chars()
+        .filter(|c| {
+            !c.is_control() && !matches!(*c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        .take(180)
+        .collect()
 }
 impl Drop for VlcPlayer {
     fn drop(&mut self) {

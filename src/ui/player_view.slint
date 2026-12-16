@@ -1,81 +1,6 @@
-import { ListView } from "std-widgets.slint";
-import { Theme, Action } from "common.slint";
-
-export enum PlayerAction { back, toggle, seek, skip, volume, speed, audio, subtitles, fullscreen, next }
-
-export struct PlaybackInfo {
-    elapsed: string,
-    duration: string,
-    fraction: float,
-    paused: bool,
-    playing: bool,
-    volume: int,
-    rate: int,
-    audio: int,
-    subtitle: int,
-}
-
-component Control inherits Rectangle {
-    in property <image> icon;
-    in property <string> label;
-    in property <string> name;
-    in property <bool> accent;
-    in property <bool> active;
-    callback activate();
-    height: 40px;
-    border-radius: accent ? self.height / 2 : 9px;
-    accessible-role: button;
-    accessible-label: name;
-    accessible-action-default => { root.activate(); }
-    background: accent ? (hit.has-hover ? #94f5d2 : Theme.mint) :
-        root.active ? #1c3e36 : hit.has-hover ? #293139 : transparent;
-    private property <color> ink: accent ? #092c23 : root.active ? Theme.mint : Theme.fg;
-    Image {
-        x: root.label == "" ? (parent.width - self.width)/2 : 9px;
-        height: root.accent ? 24px : 21px; width: self.height;
-        source: root.icon; colorize: root.ink;
-    }
-    if root.label != "": Text {
-        x: 37px; text: root.label; font-size: 14px; font-weight: 550; color: root.ink;
-    }
-    hit := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.activate(); } }
-}
-
-component Slider inherits Rectangle {
-    in property <float> value;
-    in property <bool> sound;
-    in property <string> name;
-    callback change(float);
-    accessible-role: slider;
-    accessible-label: name;
-    accessible-value: round(self.value * 100);
-    height: 26px;
-    private property <float> pointer: clamp((hit.mouse-x - 6px) / (self.width - 12px),0,1);
-    private property <float> fraction: hit.pressed ? pointer : clamp(value,0,1);
-    Rectangle {
-        width: parent.width - 12px;
-        height: hit.has-hover && !root.sound ? 7px : 5px;
-        background: #414b52; border-radius: 4px;
-        Rectangle {
-            x: 0px; width: parent.width * root.fraction;
-            background: Theme.mint; border-radius: 4px;
-        }
-        Rectangle {
-            x: parent.width * root.fraction - self.width/2;
-            width: hit.has-hover ? 15px : 12px; height: self.width;
-            border-radius: self.width/2; background: Theme.mint;
-        }
-    }
-    hit := TouchArea {
-        mouse-cursor: MouseCursor.pointer;
-        pointer-event(e) => {
-            if e.button == PointerEventButton.left && e.kind == PointerEventKind.up {
-                root.change(root.pointer);
-            }
-        }
-        moved => { if self.pressed && root.sound { root.change(root.pointer); } }
-    }
-}
+import { PlayerAction, PlaybackInfo, Cue, PlayerButton, VolumeButton, SeekBar } from "player_controls.slint";
+import { Page, PlayerMenu } from "player_menu.slint";
+export { PlayerAction, PlaybackInfo, Cue }
 
 export component PlayerView inherits Rectangle {
     in property <string> video-title;
@@ -87,177 +12,299 @@ export component PlayerView inherits Rectangle {
     in property <string> error;
     in property <[string]> audio-tracks;
     in property <[string]> subtitle-tracks;
+    in property <[Cue]> chapters;
+    pure callback preview(float) -> image;
     callback action(PlayerAction, float);
-    private property <int> menu;
-    private property <int> last-volume: 75;
-    private property <[string]> rates: ["0,5×","1×","1,25×","1,5×","2×"];
-    private property <[string]> options: menu == 1 ? rates : menu == 2 ? audio-tracks : subtitle-tracks;
-    private property <int> selected: menu == 1 ? info.rate : menu == 2 ? info.audio : info.subtitle;
-    private property <bool> compact: self.width < 945px;
-    private property <length> margin: compact ? 17px : 27px;
+    private property <Page> page: Page.closed;
+    private property <bool> wide;
+    private property <bool> autoplay: true;
+    private property <int> last-sub: 1;
+    private property <bool> awake: true;
+    private property <bool> showing: awake || !info.playing || page != Page.closed || controls.has-hover || bar.hovering;
+    private property <bool> framed: !full && !wide;
+    private property <bool> ready: has-frame && error == "";
+    private property <bool> pulse;
+    private property <bool> pause-mark;
+    private property <bool> has-chapter: info.chapter >= 0 && info.chapter < chapters.length;
+    background: #101010;
 
-    public function activate() { self.menu = 0; keys.focus(); }
-    function do(op:PlayerAction, value:float) { self.menu = 0; self.action(op,value); }
-    background: #07090a;
+    public function activate() {
+        self.deactivate();
+        self.last-sub = 1;
+        keys.focus();
+        self.wake();
+    }
+    public function deactivate() {
+        self.page = Page.closed;
+        self.pulse = false;
+        idle.stop();
+        delay.stop();
+        flash.stop();
+    }
+    function wake() {
+        root.awake = true;
+        idle.start();
+        idle.restart();
+    }
+    function do(op:PlayerAction, value:float) {
+        self.page = Page.closed;
+        delay.stop();
+        self.wake();
+        if op == PlayerAction.toggle && root.ready {
+            self.pause-mark = !self.info.paused;
+            self.pulse = true;
+            flash.start();
+            flash.restart();
+        }
+        if op == PlayerAction.subtitles && value > 0 { self.last-sub = round(value); }
+        self.action(op,value);
+    }
+    function captions() {
+        if self.subtitle-tracks.length > 1 {
+            self.do(PlayerAction.subtitles, self.info.subtitle > 0 ? 0 : min(self.last-sub,self.subtitle-tracks.length - 1));
+        }
+    }
+    changed page => { if self.visible && self.page == Page.closed { self.wake(); } }
+    changed full => { if self.visible { self.wake(); } }
+    changed ready => { if self.visible && self.ready { self.wake(); } }
+    idle := Timer {
+        running: false; interval: 2600ms;
+        triggered => { self.stop(); root.awake = false; }
+    }
+    // A second click consumes the pending single click without pausing playback.
+    delay := Timer {
+        running: false; interval: 230ms;
+        triggered => { self.stop(); if root.visible && root.ready { root.do(PlayerAction.toggle,0); } }
+    }
+    flash := Timer {
+        running: false; interval: 180ms;
+        triggered => { self.stop(); root.pulse = false; }
+    }
     keys := FocusScope {
         key-pressed(e) => {
             if e.text == Key.Escape {
-                if root.menu != 0 { root.menu = 0; }
+                if root.page != Page.closed { root.page = Page.closed; }
                 else if root.full { root.do(PlayerAction.fullscreen,0); }
                 else { root.do(PlayerAction.back,0); }
             } else if e.text == " " { root.do(PlayerAction.toggle,0); }
             else if e.text == Key.LeftArrow { root.do(PlayerAction.skip,-10); }
             else if e.text == Key.RightArrow { root.do(PlayerAction.skip,10); }
             else if e.text == "f" || e.text == "F" { root.do(PlayerAction.fullscreen,0); }
+            else if e.text == "m" || e.text == "M" { sound.mute(); }
+            else if e.text == "c" || e.text == "C" { root.captions(); }
             else { return reject; }
             return accept;
         }
     }
-    TouchArea {}
-    head := Rectangle {
-        height: 66px; y: 0px; background: Theme.bg;
-        Control {
-            x: root.margin - 8px; width: 43px;
-            icon: @image-url("icons/back.svg"); name: "Вернуться в библиотеку";
-            activate => { root.do(PlayerAction.back,0); }
-        }
-        Text {
-            x: root.margin + 48px;
-            width: parent.width - 2*root.margin - 201px;
-            text: root.video-title; color: Theme.fg; overflow: elide;
-            font-size: 18px; font-weight: 650;
-        }
-        Action {
-            x: parent.width - self.width - root.margin; width: 119px; height: 37px;
-            label: "Далее"; icon: @image-url("icons/next.svg"); usable: root.has-next;
-            activated => { root.do(PlayerAction.next,0); }
-        }
+    TouchArea {
+        clicked => { if root.page != Page.closed { root.page = Page.closed; } }
+        pointer-event(e) => { if e.kind == PointerEventKind.move { root.wake(); } }
     }
-    picture := Rectangle {
-        y: head.height; height: root.height - head.height - foot.height;
-        background: #030405; clip: true;
-        if root.has-frame && root.error == "": Image {
-            source: root.frame; width: parent.width; height: parent.height;
+    canvas := Rectangle {
+        width: root.width - (root.framed ? 8px : 0px);
+        height: root.framed ? clamp(self.width * 9 / 16,root.height - 128px,root.height - 10px) : root.height;
+        border-radius: root.framed ? 12px : 0px;
+        background: black;
+        clip: true;
+        if root.ready: Image {
+            source: root.frame; width: 100%; height: 100%;
             image-fit: contain;
         }
-        if !root.has-frame || root.error != "": Text {
+        if !root.ready: Text {
             width: parent.width - 60px; wrap: word-wrap;
             horizontal-alignment: center; vertical-alignment: center;
             text: root.error == "" ? "Открываем видео…" : root.error;
-            font-size: 17px; color: root.error == "" ? Theme.muted : Theme.amber;
+            font-size: 17px; color: white;
         }
-        TouchArea {
-            mouse-cursor: root.has-frame ? pointer : default;
-            clicked => { if root.has-frame { root.do(PlayerAction.toggle,0); } }
-        }
-    }
-    foot := Rectangle {
-        height: 105px; y: root.height - self.height;
-        background: Theme.bg;
-        Slider {
-            y: 7px; x: root.margin - 6px; width: parent.width - 2*root.margin + 12px;
-            name: "Перемотка"; value: root.info.fraction;
-            change(v) => { root.do(PlayerAction.seek,v); }
-        }
-        Rectangle {
-            y: 36px; height: 48px;
-            Control {
-                x: root.margin; width: 46px; height: 46px; accent: true;
-                icon: root.info.paused ? @image-url("icons/play.svg") : @image-url("icons/pause.svg");
-                name: root.info.paused ? "Продолжить" : "Пауза";
-                activate => { root.do(PlayerAction.toggle,0); }
-            }
-            Text {
-                x: root.margin + 62px; font-size: 14px; font-weight: 600; color: Theme.fg;
-                text: root.info.elapsed;
-            }
-            Text {
-                x: root.margin + 133px; font-size: 14px; color: Theme.muted;
-                text: "/  " + root.info.duration;
-            }
-            sound := Control {
-                x: root.margin + 223px; width: 38px; name: "Звук";
-                icon: root.info.volume == 0 ? @image-url("icons/muted.svg") : @image-url("icons/volume.svg");
-                activate => {
-                    if root.info.volume > 0 { root.last-volume = root.info.volume; root.do(PlayerAction.volume,0); }
-                    else { root.do(PlayerAction.volume,root.last-volume); }
+        picture := TouchArea {
+            mouse-cursor: root.showing ? default : none;
+            pointer-event(e) => { if e.kind == PointerEventKind.move { root.wake(); } }
+            clicked => {
+                root.wake();
+                if root.ready {
+                    if delay.running { delay.stop(); root.do(PlayerAction.fullscreen,0); }
+                    else { delay.start(); }
                 }
             }
-            vol := Slider {
-                x: sound.x + sound.width; width: root.compact ? 84px : 116px;
-                name: "Громкость"; value: root.info.volume / 100; sound: true;
-                change(v) => { root.do(PlayerAction.volume,round(v*100)); }
-            }
-            Text {
-                x: vol.x + vol.width + 10px; text: root.info.volume + "%"; font-size: 13px;
-                color: Theme.muted;
-            }
-            full-button := Control {
-                x: parent.width - root.margin - 34px; width: 42px;
-                icon: root.full ? @image-url("icons/shrink.svg") : @image-url("icons/expand.svg");
-                name: root.full ? "Выйти из полноэкранного режима" : "Полный экран";
-                activate => { root.do(PlayerAction.fullscreen,0); }
-            }
-            subs := Control {
-                x: full-button.x - self.width - 12px; width: root.compact ? 42px : 130px;
-                name: "Субтитры"; label: root.compact ? "" : "Субтитры";
-                icon: @image-url("icons/subtitle.svg"); active: root.menu == 3 || root.info.subtitle > 0;
-                activate => { root.menu = 3; }
-            }
-            audio := Control {
-                x: subs.x - self.width - 9px; width: root.compact ? 42px : 103px;
-                name: "Аудиодорожка"; label: root.compact ? "" : "Аудио";
-                icon: @image-url("icons/audio.svg"); active: root.menu == 2;
-                activate => { root.menu = 2; }
-            }
-            speed := Control {
-                x: audio.x - self.width - 9px; width: 93px;
-                name: "Скорость"; label: root.rates[root.info.rate];
-                icon: @image-url("icons/speed.svg"); active: root.menu == 1;
-                activate => { root.menu = 1; }
+        }
+        // Keep feedback independent of the opacity of the transport bar.
+        Rectangle {
+            width: root.pulse ? 104px : 128px; height: self.width;
+            opacity: root.pulse ? 1 : 0; visible: self.opacity > 0;
+            border-radius: self.width / 2; background: #0000009c;
+            animate width { duration: root.pulse ? 90ms : 280ms; easing: ease-out; }
+            animate opacity { duration: root.pulse ? 65ms : 280ms; easing: ease-out; }
+            Image {
+                width: parent.width * 0.69; height: self.width;
+                source: root.pause-mark ? @image-url("icons/hold.svg") : @image-url("icons/resume.svg");
             }
         }
-    }
-    if root.menu > 0: Rectangle {
-        TouchArea { clicked => { root.menu = 0; } }
-        Rectangle {
-            width: root.menu == 1 ? 180px : 318px;
-            height: min(root.height - 155px, 60px + 41px * max(1,root.options.length));
-            x: min(root.width - self.width - root.margin,
-                (root.menu == 1 ? speed.x : root.menu == 2 ? audio.x : subs.x) - 25px);
-            y: foot.y + 23px - self.height;
-            background: #1a2026; border-width: 1px; border-color: #39434a; border-radius: 13px;
-            TouchArea {}
-            Text {
-                x: 17px; y: 15px; height: 24px; color: Theme.muted; font-size: 14px;
-                text: root.menu == 1 ? "Скорость" : root.menu == 2 ? "Аудиодорожка" : "Субтитры";
+        overlay := Rectangle {
+            opacity: root.showing ? 1 : 0; visible: self.opacity > 0;
+            animate opacity { duration: root.showing ? 110ms : 190ms; }
+            if root.full: Rectangle {
+                height: 136px; y: 0px;
+                background: @linear-gradient(180deg,#00000099,#00000000);
+                Text {
+                    x: 24px; y: clamp((canvas.height - canvas.width * 9 / 16) / 2 - 36px,16px,52px);
+                    height: 31px; width: parent.width - 48px; vertical-alignment: center;
+                    text: root.video-title; color: white; font-size: 20px;
+                    font-weight: 650; overflow: elide;
+                }
             }
-            if root.options.length == 0: Text {
-                x: 17px; y: 54px; text: "Нет доступных дорожек"; color: Theme.fg;
+            if !root.full && canvas.y < 48px: PlayerButton {
+                x: 12px; y: 12px; standalone: true;
+                opacity: !root.ready || self.hovered || (picture.has-hover && picture.mouse-y < 90px) ? 1 : 0;
+                animate opacity { duration: 110ms; }
+                icon: @image-url("icons/back.svg"); name: "В библиотеку (Esc)";
+                tip-below: true; align-left: true;
+                activate => { root.do(PlayerAction.back,0); }
             }
-            list := ListView {
-                y: 47px; height: parent.height - 56px; width: parent.width - 16px;
-                horizontal-scrollbar-policy: always-off;
-                for option[i] in root.options: Rectangle {
-                    width: list.visible-width; height: 41px; border-radius: 7px;
-                    background: hit.has-hover ? #323c43 : i == root.selected ? #203831 : transparent;
-                    Text {
-                        x: 12px; width: parent.width - 47px; font-size: 14px; text: option;
-                        overflow: elide; color: i == root.selected ? Theme.mint : Theme.fg;
+            Rectangle {
+                height: 128px; y: parent.height - self.height;
+                background: @linear-gradient(180deg,#00000000,#00000045 55%,#00000085);
+            }
+            controls := TouchArea {
+                y: parent.height - 50px; height: 50px;
+                pointer-event(e) => { if e.kind == PointerEventKind.move { root.wake(); } }
+                play := PlayerButton {
+                    x: 12px; y: 2px; standalone: true; usable: root.ready;
+                    icon: root.info.paused ? @image-url("icons/resume.svg") : @image-url("icons/hold.svg");
+                    name: root.info.paused ? "Продолжить (Пробел)" : "Пауза (Пробел)";
+                    align-left: true;
+                    activate => { root.do(PlayerAction.toggle,0); }
+                }
+                sound := VolumeButton {
+                    x: play.x + play.width + 12px; y: 2px;
+                    volume: root.info.volume; show-tip: root.page == Page.closed;
+                    volume-to(v) => { root.do(PlayerAction.volume,v); }
+                }
+                clock := Rectangle {
+                    x: sound.x + sound.width + 8px; y: 2px; height: 40px;
+                    width: time.preferred-width + 32px;
+                    background: #00000064; border-radius: 20px;
+                    time := Text {
+                        text: root.info.elapsed + " / " + root.info.duration;
+                        color: white; font-size: 14px; font-weight: 500;
                     }
-                    if i == root.selected: Image {
-                        x: parent.width - 30px; width: 18px; height: 18px;
-                        source: @image-url("icons/check.svg"); colorize: Theme.mint;
+                }
+                link := Rectangle {
+                    x: clock.x + clock.width + 8px; y: 2px; height: 40px;
+                    visible: (root.has-chapter || root.has-next) && self.width > 54px;
+                    width: min(link-title.preferred-width + 46px, max(0px,min(210px, buttons.x - self.x - 8px)));
+                    border-radius: 20px; background: jump.has-hover ? #333333da : #00000064;
+                    accessible-role: button; accessible-label: link-title.text;
+                    accessible-action-default => { self.open(); }
+                    function open() {
+                        if root.has-chapter { root.page = Page.chapters; }
+                        else if root.has-next { root.do(PlayerAction.next,0); }
                     }
-                    hit := TouchArea {
-                        mouse-cursor: MouseCursor.pointer;
-                        clicked => {
-                            root.do(root.menu == 1 ? PlayerAction.speed :
-                                root.menu == 2 ? PlayerAction.audio : PlayerAction.subtitles, i);
+                    link-title := Text {
+                        x: 16px; width: max(0px,parent.width - 45px); overflow: elide;
+                        text: root.has-chapter ? root.chapters[root.info.chapter].label : "Далее";
+                        font-size: 13px; font-weight: 550; color: white;
+                    }
+                    Image {
+                        x: parent.width - 29px; width: 18px; height: 18px;
+                        source: @image-url("icons/chevron.svg");
+                    }
+                    jump := TouchArea { mouse-cursor: pointer; clicked => { link.open(); } }
+                }
+                if root.full && (!link.visible || link.x + link.width < parent.width / 2 - 25px): PlayerButton {
+                    y: 2px; standalone: true;
+                    name: "В библиотеку"; icon: @image-url("icons/raise.svg");
+                    activate => { root.do(PlayerAction.back,0); }
+                }
+                buttons := Rectangle {
+                    width: root.full ? 200px : 248px; height: 40px;
+                    x: parent.width - self.width - 12px; y: 2px;
+                    background: #00000064; border-radius: 20px;
+                    PlayerButton {
+                        x: 8px; custom: true; align-right: true;
+                        name: root.autoplay ? "Автовоспроизведение включено" : "Автовоспроизведение отключено";
+                        activate => {
+                            root.autoplay = !root.autoplay;
+                            root.do(PlayerAction.autoplay,root.autoplay ? 1 : 0);
+                        }
+                        Rectangle {
+                            width: 30px; height: 18px; border-radius: 9px;
+                            background: root.autoplay ? white : #767676;
+                            Rectangle {
+                                x: root.autoplay ? 15px : 1px; width: 14px; height: 14px;
+                                background: root.autoplay ? black : white; border-radius: 7px;
+                                animate x { duration: 130ms; easing: ease-out; }
+                                Image {
+                                    width: 9px; height: 9px;
+                                    source: root.autoplay ? @image-url("icons/resume.svg") : @image-url("icons/hold.svg");
+                                    colorize: root.autoplay ? white : black;
+                                }
+                            }
                         }
                     }
+                    PlayerButton {
+                        x: 56px; name: self.usable ? "Субтитры (C)" : "Нет субтитров";
+                        usable: root.subtitle-tracks.length > 1; align-right: true;
+                        icon: @image-url("icons/subtitle.svg"); active: root.info.subtitle > 0;
+                        activate => { root.captions(); }
+                    }
+                    PlayerButton {
+                        x: 104px; name: "Настройки"; align-right: true;
+                        icon: @image-url("icons/settings.svg");
+                        show-tip: root.page == Page.closed;
+                        activate => { root.page = root.page == Page.closed ? Page.settings : Page.closed; }
+                        if root.ready && min(root.frame.height,root.frame.width) >= 720: Rectangle {
+                            x: 26px; y: 10px; height: 10px; width: 14px;
+                            background: #e0002d; border-radius: 1px;
+                            Text { text: "HD"; color: white; font-size: 8px; font-weight: 800; }
+                        }
+                    }
+                    if !root.full: PlayerButton {
+                        x: 152px; name: root.wide ? "Обычный режим" : "Широкий режим";
+                        align-right: true;
+                        icon: root.wide ? @image-url("icons/window.svg") : @image-url("icons/theater.svg");
+                        activate => { root.wide = !root.wide; root.wake(); }
+                    }
+                    PlayerButton {
+                        x: buttons.width - 48px; align-right: true;
+                        name: root.full ? "Выйти из полноэкранного режима (F)" : "Полный экран (F)";
+                        icon: root.full ? @image-url("icons/shrink.svg") : @image-url("icons/expand.svg");
+                        activate => { root.do(PlayerAction.fullscreen,0); }
+                    }
                 }
             }
+            bar := SeekBar {
+                x: 12px; width: parent.width - 24px; y: parent.height - 70px;
+                info: root.info; enabled: root.ready && root.page == Page.closed;
+                chapters: root.chapters;
+                preview(s) => { return root.preview(s); }
+                seek(f) => { root.do(PlayerAction.seek,f); }
+            }
+        }
+        if root.page != Page.closed: TouchArea {
+            clicked => { root.page = Page.closed; root.wake(); }
+            PlayerMenu {
+                x: root.page == Page.chapters ? 12px : parent.width - self.width - 12px;
+                y: parent.height - 64px - self.height;
+                available-height: parent.height - 76px;
+                page <=> root.page; info: root.info;
+                has-next: root.has-next; chapters: root.chapters;
+                audio-tracks: root.audio-tracks; subtitle-tracks: root.subtitle-tracks;
+                action(op,v) => { root.do(op,v); }
+            }
+        }
+    }
+    if root.framed && canvas.y >= 48px: Rectangle {
+        y: 0px; height: canvas.y;
+        visible: root.showing;
+        PlayerButton {
+            x: 12px; icon: @image-url("icons/back.svg"); name: "В библиотеку (Esc)";
+            align-left: true; tip-below: true;
+            activate => { root.do(PlayerAction.back,0); }
+        }
+        Text {
+            x: 60px; width: parent.width - 83px;
+            text: root.video-title; color: white; overflow: elide;
+            font-size: 18px; font-weight: 600;
         }
     }
 }

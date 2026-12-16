@@ -1,0 +1,201 @@
+export enum PlayerAction { back, toggle, seek, skip, volume, speed, audio, subtitles, fullscreen, next, autoplay }
+
+export struct PlaybackInfo {
+    elapsed: string,
+    duration: string,
+    seconds: float,
+    fraction: float,
+    paused: bool,
+    playing: bool,
+    volume: int,
+    rate: int,
+    audio: int,
+    subtitle: int,
+    chapter: int,
+}
+
+export struct Cue { label: string, fraction: float, time: string }
+
+export component PlayerButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> name;
+    in property <bool> active;
+    in property <bool> usable: true;
+    in property <bool> standalone;
+    in property <bool> show-tip: true;
+    in property <bool> align-left;
+    in property <bool> align-right;
+    in property <bool> tip-below;
+    in property <bool> custom;
+    out property <bool> hovered: hit.has-hover;
+    callback activate();
+    width: 40px; height: 40px; border-radius: 20px;
+    accessible-role: button;
+    accessible-label: name;
+    accessible-action-default => { if root.usable { root.activate(); } }
+    background: hit.pressed ? #ffffff44 : hit.has-hover && usable ? #ffffff24 :
+        standalone ? #00000064 : transparent;
+    animate background { duration: 110ms; }
+    if !root.custom: Image {
+        width: 24px; height: 24px;
+        source: root.icon; opacity: root.usable ? 1 : 0.48;
+    }
+    if root.active: Rectangle {
+        width: 20px; height: 2px; y: 32px;
+        background: #ff0033; border-radius: 1px;
+    }
+    @children
+    hit := TouchArea {
+        mouse-cursor: root.usable ? pointer : default;
+        clicked => { if root.usable { root.activate(); } }
+    }
+    if root.hovered && root.show-tip && root.name != "": Rectangle {
+        x: root.align-left ? 0px : root.align-right ? parent.width - self.width : (parent.width - self.width) / 2;
+        y: root.tip-below ? 47px : -56px;
+        height: 31px; width: tip.preferred-width + 24px;
+        background: #111111e8; border-radius: 16px;
+        tip := Text { text: root.name; color: white; font-size: 13px; font-weight: 500; }
+    }
+}
+
+export component VolumeButton inherits TouchArea {
+    in property <int> volume;
+    in property <bool> show-tip;
+    callback volume-to(int);
+    private property <int> saved: 75;
+    private property <bool> expanded: self.has-hover || slider.pressed;
+    public function mute() {
+        if root.volume > 0 { root.saved = root.volume; root.volume-to(0); }
+        else { root.volume-to(root.saved); }
+    }
+    height: 40px;
+    width: expanded ? 136px : 40px;
+    animate width { duration: 140ms; easing: ease-out; }
+    Rectangle {
+        background: #00000064; border-radius: 20px;
+        clip: true;
+        slider := TouchArea {
+            x: 39px; width: 97px;
+            enabled: root.expanded;
+            accessible-role: AccessibleRole.slider; accessible-label: "Громкость";
+            accessible-value: root.volume;
+            mouse-cursor: MouseCursor.pointer;
+            private property <int> pointer: round(100 * clamp((self.mouse-x - 6px) / 74px,0,1));
+            pointer-event(e) => {
+                if e.button == PointerEventButton.left && (e.kind == PointerEventKind.down || e.kind == PointerEventKind.up) {
+                    root.volume-to(self.pointer);
+                }
+            }
+            moved => { if self.pressed { root.volume-to(self.pointer); } }
+            Rectangle {
+                x: 6px; width: 74px; height: 4px;
+                background: #ffffff55; border-radius: 2px;
+                Rectangle {
+                    x: 0px; width: parent.width * (slider.pressed ? slider.pointer : root.volume) / 100;
+                    border-radius: 2px; background: white;
+                    Rectangle { x: parent.width - 6px; width: 12px; height: 12px; border-radius: 6px; background: white; }
+                }
+            }
+        }
+    }
+    PlayerButton {
+        x: 0px;
+        name: root.volume == 0 ? "Включить звук (M)" : "Выключить звук (M)";
+        icon: root.volume == 0 ? @image-url("icons/muted.svg") :
+            root.volume < 50 ? @image-url("icons/volume-low.svg") : @image-url("icons/volume.svg");
+        show-tip: root.show-tip; align-left: true;
+        activate => { root.mute(); }
+    }
+}
+
+component Segment inherits Rectangle {
+    in property <float> head;
+    in property <float> pointer;
+    in property <bool> hovering;
+    height: hovering ? (pointer >= 0 && pointer <= 1 ? 9px : 6px) : 4px;
+    animate height { duration: 100ms; }
+    background: #ffffff38; border-radius: 2px;
+    if root.hovering: Rectangle {
+        x: 0px; width: parent.width * clamp(root.pointer,0,1);
+        background: #ffffff66; border-radius: 2px;
+    }
+    Rectangle {
+        x: 0px; width: parent.width * clamp(root.head,0,1);
+        background: #ff0033; border-radius: 2px;
+    }
+}
+
+component TimeLabel inherits Rectangle {
+    in property <string> label;
+    height: 32px; width: min(244px, caption.preferred-width + 30px);
+    background: #111111e8; border-radius: 16px;
+    caption := Text {
+        width: parent.width - 30px; text: root.label;
+        horizontal-alignment: center; overflow: elide;
+        color: white; font-size: 13px; font-weight: 550;
+    }
+}
+
+export component SeekBar inherits Rectangle {
+    in property <PlaybackInfo> info;
+    in property <[Cue]> chapters;
+    in property <bool> enabled;
+    out property <bool> hovering: hit.has-hover || hit.pressed;
+    private property <float> pointer: clamp(hit.mouse-x / self.width,0,1);
+    private property <float> head: hit.pressed ? pointer : clamp(info.fraction,0,1);
+    private property <float> at: pointer * info.seconds;
+    pure callback preview(float) -> image;
+    callback seek(float);
+    pure function padded(n:int) -> string { return (n < 10 ? "0" : "") + n; }
+    pure function timestamp(s:float) -> string {
+        return (s >= 3600 ? floor(s / 3600) + ":" + padded(mod(floor(s / 60), 60)) : "" + floor(s / 60))
+            + ":" + padded(mod(floor(s),60));
+    }
+    height: 22px;
+    accessible-role: AccessibleRole.slider; accessible-label: "Перемотка";
+    accessible-value: round(self.head * 100);
+    if root.chapters.length == 0: Segment {
+        head: root.head; pointer: root.pointer; hovering: root.hovering;
+    }
+    for cue[i] in root.chapters: Segment {
+        private property <float> end: i + 1 < root.chapters.length ? root.chapters[i + 1].fraction : 1;
+        private property <float> span: max(0.000001, end - cue.fraction);
+        x: cue.fraction * root.width;
+        width: max(0px, root.width * span - (i + 1 < root.chapters.length ? 4px : 0px));
+        head: (root.head - cue.fraction) / span;
+        pointer: (root.pointer - cue.fraction) / span;
+        hovering: root.hovering;
+    }
+    Rectangle {
+        x: root.head * parent.width - self.width / 2;
+        width: root.hovering ? 20px : 12px; height: self.width;
+        animate width { duration: 120ms; easing: ease-out; }
+        border-radius: self.width / 2; background: #ff0033;
+    }
+    hit := TouchArea {
+        enabled: root.enabled && root.info.seconds > 0;
+        mouse-cursor: MouseCursor.pointer;
+        pointer-event(e) => {
+            if e.button == PointerEventButton.left && e.kind == PointerEventKind.up { root.seek(root.pointer); }
+        }
+    }
+    if root.hovering: Rectangle {
+        width: 244px; height: 180px;
+        x: clamp(root.pointer * root.width - self.width / 2,0px,root.width - self.width);
+        y: -self.height - 18px;
+        private property <image> sample: root.preview(root.at);
+        if sample.width > 0: Rectangle {
+            height: 137px; y: 0px;
+            background: black; border-radius: 9px; clip: true;
+            Image { source: sample; width: 100%; height: 100%; image-fit: contain; }
+            Rectangle { border-width: 1.4px; border-radius: 9px; border-color: white; }
+        }
+        if root.chapters.length == 0: TimeLabel {
+            y: 148px; label: root.timestamp(root.at);
+        }
+        for cue[i] in root.chapters: TimeLabel {
+            y: 148px; label: root.timestamp(root.at) + "    " + cue.label;
+            visible: root.pointer >= cue.fraction && (i + 1 >= root.chapters.length || root.pointer < root.chapters[i + 1].fraction);
+        }
+    }
+}

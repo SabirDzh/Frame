@@ -1,0 +1,136 @@
+import { ListView } from "std-widgets.slint";
+import { PlayerAction, PlaybackInfo, Cue } from "player_controls.slint";
+
+export enum Page { closed, settings, speed, audio, subtitles, chapters }
+
+component Setting inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <string> value;
+    in property <bool> usable: true;
+    callback activate();
+    height: 48px;
+    accessible-role: button;
+    accessible-label: label + " " + value;
+    accessible-action-default => { if root.usable { root.activate(); } }
+    background: hit.has-hover && usable ? #ffffff1a : transparent;
+    Image { x: 8px; width: 24px; height: 24px; source: root.icon; }
+    label-text := Text {
+        x: 56px; font-size: 14px; color: #f5f5f5; text: root.label;
+    }
+    Text {
+        x: label-text.x + label-text.preferred-width + 16px;
+        width: max(0px, parent.width - self.x - 34px);
+        font-size: 14px; color: #bdbdbd; text: root.value;
+        horizontal-alignment: right; overflow: elide;
+    }
+    if root.usable: Image {
+        x: parent.width - 29px; width: 16px; height: 16px;
+        colorize: #cccccc; source: @image-url("icons/right.svg");
+    }
+    hit := TouchArea {
+        mouse-cursor: root.usable ? pointer : default;
+        clicked => { if root.usable { root.activate(); } }
+    }
+}
+
+export component PlayerMenu inherits Rectangle {
+    in-out property <Page> page;
+    in property <PlaybackInfo> info;
+    in property <bool> has-next;
+    in property <[string]> audio-tracks;
+    in property <[string]> subtitle-tracks;
+    in property <[Cue]> chapters;
+    in property <length> available-height;
+    callback action(PlayerAction, float);
+    private property <[string]> rates: ["0,5×","Обычная","1,25×","1,5×","2×"];
+    private property <[string]> choices: page == Page.speed ? rates : page == Page.audio ? audio-tracks : subtitle-tracks;
+    private property <int> selected: page == Page.speed ? info.rate : page == Page.audio ? info.audio :
+        page == Page.chapters ? info.chapter : info.subtitle;
+    private property <bool> overview: page == Page.settings;
+    private property <bool> seeking: page == Page.chapters;
+    private property <int> count: seeking ? chapters.length : choices.length;
+    private property <string> title: seeking ? "Главы" : page == Page.speed ? "Скорость воспроизведения" :
+        page == Page.audio ? "Звуковая дорожка" : "Субтитры";
+    background: #080808df; border-radius: 12px; clip: true;
+    width: overview ? 562px : 400px;
+    height: min(available-height, overview ? 160px : 60px + 44px * count);
+    TouchArea {}
+    if root.overview: VerticalLayout {
+        padding: 8px; spacing: 0px;
+        Setting {
+            label: "Звуковая дорожка"; icon: @image-url("icons/audio.svg");
+            usable: root.audio-tracks.length > 0;
+            value: root.info.audio >= 0 && root.info.audio < root.audio-tracks.length ?
+                root.audio-tracks[root.info.audio] : "Нет дорожек";
+            activate => { root.page = Page.audio; }
+        }
+        Setting {
+            label: "Субтитры"; icon: @image-url("icons/subtitle.svg");
+            usable: root.subtitle-tracks.length > 1;
+            value: !self.usable ? "Недоступны" : root.info.subtitle > 0 && root.info.subtitle < root.subtitle-tracks.length ?
+                root.subtitle-tracks[root.info.subtitle] : "Выкл.";
+            activate => { root.page = Page.subtitles; }
+        }
+        Setting {
+            label: "Скорость воспроизведения"; icon: @image-url("icons/speed.svg");
+            value: root.rates[root.info.rate];
+            activate => { root.page = Page.speed; }
+        }
+    }
+    if !root.overview: Rectangle {
+        Rectangle {
+            height: 50px; y: 0px;
+            Rectangle {
+                x: 8px; width: parent.width - (root.seeking && root.has-next ? 115px : 16px);
+                height: 42px; border-radius: 8px;
+                background: back.has-hover ? #ffffff19 : transparent;
+                Image { x: 9px; width: 20px; height: 20px; source: @image-url("icons/back.svg"); }
+                Text { x: 44px; text: root.title; font-size: 14px; font-weight: 600; color: white; }
+                back := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.page = root.seeking ? Page.closed : Page.settings; }
+                }
+            }
+            if root.seeking && root.has-next: Rectangle {
+                x: parent.width - 96px; width: 88px; height: 36px;
+                background: next.has-hover ? #ffffff28 : #ffffff16; border-radius: 18px;
+                Text { x: 13px; text: "Далее"; color: white; font-size: 14px; }
+                Image { x: 61px; width: 16px; height: 16px; source: @image-url("icons/chevron.svg"); }
+                next := TouchArea { mouse-cursor: pointer; clicked => { root.action(PlayerAction.next,0); } }
+            }
+            Rectangle { y: parent.height - 1px; height: 1px; background: #ffffff29; }
+        }
+        list := ListView {
+            y: 51px; height: parent.height - 59px; width: parent.width - 16px;
+            horizontal-scrollbar-policy: always-off;
+            for i in root.count: Rectangle {
+                width: list.visible-width; height: 44px;
+                background: item.has-hover ? #ffffff1f : transparent;
+                accessible-role: button; accessible-label: option.text;
+                accessible-action-default => { self.choose(); }
+                function choose() {
+                    if root.seeking {
+                        root.action(PlayerAction.seek,root.chapters[i].fraction);
+                    } else {
+                        root.action(root.page == Page.speed ? PlayerAction.speed :
+                            root.page == Page.audio ? PlayerAction.audio : PlayerAction.subtitles, i);
+                    }
+                }
+                if i == root.selected: Image {
+                    x: 10px; width: 20px; height: 20px; source: @image-url("icons/check.svg");
+                }
+                option := Text {
+                    x: 44px; width: parent.width - (root.seeking ? 140px : 56px);
+                    font-size: 14px; text: root.seeking ? root.chapters[i].label : root.choices[i];
+                    overflow: elide; color: white;
+                }
+                if root.seeking: Text {
+                    x: parent.width - 85px; width: 72px; horizontal-alignment: right;
+                    font-size: 13px; text: root.chapters[i].time; color: #c6c6c6;
+                }
+                item := TouchArea { mouse-cursor: pointer; clicked => { parent.choose(); } }
+            }
+        }
+    }
+}

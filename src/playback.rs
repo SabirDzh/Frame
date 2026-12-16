@@ -1,6 +1,9 @@
 //! Runs on the library thread. SQLite and the LibVLC control API never run on
 //! the GUI thread or on a VLC callback thread.
-use super::{AppWindow, PlaybackInfo, PlayerAction, cards::duration};
+use super::{
+    AppWindow, PlaybackInfo, PlayerAction,
+    timeline::{self, Previews, clock},
+};
 use local_video_library::{
     db::{Db, SavedLibraryRoot},
     player::{self, RATES, State, Track, VlcPlayer},
@@ -25,6 +28,7 @@ pub struct Playback {
     current: Option<Item>,
     frame_queued: Arc<AtomicBool>,
     visible: bool,
+    manual_next_only: bool,
 }
 
 struct Item {
@@ -37,6 +41,10 @@ struct Item {
     last_track_read: Option<Instant>,
     audio: Vec<Track>,
     subtitles: Vec<Track>,
+    chapter_starts: Vec<i64>,
+    chapters_read: bool,
+    length: i64,
+    previews: Previews,
     position: i64,
     seek_started: Option<Instant>,
     received_frame: bool,
@@ -98,7 +106,11 @@ impl Playback {
             .ok_or_else(|| io::Error::other("Нет записи видео"))?;
         let next = db.next_video_in_folder(id)?;
         let title = video.title;
+        let previews = Previews::default();
+        let preview_reader = previews.clone();
         send(ui, move |w| {
+            w.on_preview(move |seconds| preview_reader.lookup((seconds * 1000.) as i64));
+            w.set_chapters(Default::default());
             w.set_player_title(title.into());
             w.set_has_next(next.is_some());
             w.set_player_error("".into());
@@ -107,8 +119,8 @@ impl Playback {
             w.set_audio_tracks(Default::default());
             w.set_subtitle_tracks(Default::default());
             w.set_playback(PlaybackInfo {
-                duration: duration(video.duration_ms.unwrap_or_default()).into(),
-                elapsed: duration(0).into(),
+                duration: clock(video.duration_ms.unwrap_or_default()).into(),
+                elapsed: clock(0).into(),
                 volume: 100,
                 rate: 1,
                 ..Default::default()
@@ -146,6 +158,10 @@ impl Playback {
             last_track_read: None,
             audio: vec![],
             subtitles: vec![],
+            chapter_starts: vec![],
+            chapters_read: false,
+            length: video.duration_ms.unwrap_or_default(),
+            previews,
             received_frame: false,
             paused: false,
         });
@@ -166,6 +182,10 @@ impl Playback {
     }
 
     pub fn command(&mut self, db: &Db, op: PlayerAction, value: f32) -> Result<Option<i64>> {
+        if op == PlayerAction::Autoplay {
+            self.manual_next_only = value == 0.;
+            return Ok(None);
+        }
         let (Some(item), Some(engine)) = (&mut self.current, &mut self.engine) else {
             return Ok(None);
         };
@@ -192,7 +212,7 @@ impl Playback {
                 let len = engine.duration_ms();
                 if len > 0 {
                     let time = if op == PlayerAction::Seek {
-                        (value.clamp(0., 1.) as f64 * len as f64) as i64
+                        (value.clamp(0., 1.) as f64 * len as f64).round() as i64
                     } else {
                         item.observe_time(engine.position_ms());
                         item.position.saturating_add((value * 1000.) as i64)
@@ -227,7 +247,7 @@ impl Playback {
                     engine.set_subtitle_track(t.id);
                 }
             }
-            PlayerAction::Back | PlayerAction::Fullscreen => {}
+            PlayerAction::Back | PlayerAction::Fullscreen | PlayerAction::Autoplay => {}
         }
         Ok(None)
     }
@@ -247,6 +267,9 @@ impl Playback {
             && let Some(frame) = p.take_frame()
         {
             item.received_frame = true;
+            if item.seek_started.is_none() {
+                item.previews.remember(&frame, item.position, item.length);
+            }
             let queued = self.frame_queued.clone();
             queued.store(true, Ordering::Release);
             send(ui, move |w| {
@@ -260,7 +283,7 @@ impl Playback {
                 return Err(io::Error::other("Нет видеокадров").into());
             }
             db.clear_position(item.id)?;
-            let next = item.next;
+            let next = item.next.filter(|_| !self.manual_next_only);
             self.current = None;
             return Ok(next.map_or(Advance::Close, Advance::Play));
         }
@@ -277,6 +300,22 @@ impl Playback {
         item.last_info = Some(Instant::now());
         item.observe_time(p.position_ms());
         let length = p.duration_ms().max(0);
+        item.length = length;
+        if !item.chapters_read
+            && item.received_frame
+            && length > 0
+            && matches!(state, State::Playing | State::Paused)
+        {
+            item.chapters_read = true;
+            let chapters = timeline::normalize(p.chapters(), length);
+            item.chapter_starts = chapters.iter().map(|chapter| chapter.start_ms).collect();
+            if !chapters.is_empty() {
+                send(ui, move |w| {
+                    let cues = timeline::cues(chapters, length);
+                    w.set_chapters(cues.as_slice().into());
+                });
+            }
+        }
         if matches!(state, State::Playing | State::Paused)
             && (item
                 .last_track_read
@@ -316,10 +355,16 @@ impl Playback {
         let audio = index(&item.audio, p.audio_track());
         let subtitle = index(&item.subtitles, p.subtitle_track());
         let position = item.position;
+        let chapter = item
+            .chapter_starts
+            .partition_point(|start| *start <= position) as i32
+            - 1;
         send(ui, move |w| {
             w.set_playback(PlaybackInfo {
-                elapsed: duration(position).into(),
-                duration: duration(length).into(),
+                elapsed: clock(position).into(),
+                duration: clock(length).into(),
+                seconds: length as f32 / 1000.,
+                chapter,
                 fraction: if length > 0 {
                     (position as f32 / length as f32).clamp(0., 1.)
                 } else {
@@ -343,6 +388,8 @@ impl Playback {
         let _ = self.stop(db, worker);
         self.visible = true;
         send(ui, |w| {
+            w.on_preview(|_| Image::default());
+            w.set_chapters(Default::default());
             w.set_player_error(
                 "Не удалось открыть видео. Проверьте файл и подключение диска.".into(),
             );
@@ -372,10 +419,11 @@ impl Playback {
     ) -> Result<()> {
         let result = self.stop(db, worker);
         send(ui, |w| {
-            if w.get_fullscreen_mode() {
+            if w.window().is_fullscreen() {
                 w.window().set_fullscreen(false);
             }
-            w.set_fullscreen_mode(false);
+            w.on_preview(|_| Image::default());
+            w.set_chapters(Default::default());
             w.set_has_frame(false);
             w.set_player_frame(Image::default());
             w.invoke_hide_player();

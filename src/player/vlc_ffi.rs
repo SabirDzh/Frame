@@ -26,6 +26,12 @@ pub struct Description {
     pub name: *mut c_char,
     pub next: *mut Self,
 }
+#[repr(C)]
+pub struct ChapterDescription {
+    pub time_offset: i64,
+    pub duration: i64,
+    pub name: *mut c_char,
+}
 pub type Opaque = *mut c_void;
 type Setup = unsafe extern "C" fn(
     *mut Opaque,
@@ -89,6 +95,8 @@ bindings! {
     media_player_get_length(*mut Player)->i64;
     media_player_get_time(*mut Player)->i64;
     media_player_set_time(*mut Player,i64);
+    media_player_get_full_chapter_descriptions(*mut Player,c_int,*mut *mut *mut ChapterDescription)->c_int;
+    chapter_descriptions_release(*mut *mut ChapterDescription,c_uint);
     media_player_get_rate(*mut Player)->f32;
     media_player_set_rate(*mut Player,f32)->c_int;
     audio_set_volume(*mut Player,c_int)->c_int;

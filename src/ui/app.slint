@@ -1,6 +1,6 @@
 import { Theme, Action, Tab } from "common.slint";
-import { PlayerAction, PlayerView, PlaybackInfo } from "player_view.slint";
-export { PlayerAction, PlaybackInfo }
+import { PlayerAction, PlayerView, PlaybackInfo, Cue } from "player_view.slint";
+export { PlayerAction, PlaybackInfo, Cue }
 import { Feed, VideoData } from "feed.slint";
 import { FolderTile, FolderData, Crumb, Breadcrumbs, Picker } from "folders.slint";
 export { VideoData, FolderData, Crumb }
@@ -49,12 +49,13 @@ export component AppWindow inherits Window {
     in property <image> player-frame;
     in property <bool> has-frame;
     in property <bool> has-next;
-    in property <bool> fullscreen-mode;
+    in property <[Cue]> chapters;
+    pure callback preview(float) -> image;
     in property <[string]> audio-tracks;
     in property <[string]> subtitle-tracks;
     in-out property <bool> in-player;
     public function show-player() { root.in-player = true; player.activate(); }
-    public function hide-player() { root.in-player = false; surface.focus(); }
+    public function hide-player() { player.deactivate(); root.in-player = false; surface.focus(); }
     function refresh() { self.query(self.section, self.directory, self.search, self.by-name); }
     function open-picker() {
         surface.focus();
@@ -346,7 +347,9 @@ export component AppWindow inherits Window {
         visible: root.in-player;
         info: root.playback; video-title: root.player-title;
         frame: root.player-frame; has-frame: root.has-frame;
-        has-next: root.has-next; full: root.fullscreen-mode;
+        has-next: root.has-next; full: root.full-screen;
+        chapters: root.chapters;
+        preview(f) => { return root.preview(f); }
         audio-tracks: root.audio-tracks; subtitle-tracks: root.subtitle-tracks;
         error: root.player-error;
         action(op,value) => { root.control(op,value); }
