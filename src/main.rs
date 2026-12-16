@@ -2,32 +2,71 @@
 
 slint::include_modules!();
 
+mod cards;
+mod library;
+mod picker;
+mod volume_events;
+
+use cards::Cards;
 use local_video_library::{
     config::AppPaths,
-    db::Db,
-    scanner::{media_tools::MediaTools, worker::IndexerController},
+    db::{FeedQuery, Sort},
+    scanner::worker::IndexEvent,
 };
+use slint::{ComponentHandle, ModelRc};
+use std::sync::mpsc;
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    debug_assert_eq!(
-        rusqlite::version_number(),
-        rusqlite::ffi::SQLITE_VERSION_NUMBER
-    );
-    let paths = AppPaths::resolve()?;
-    let db = Db::open(&paths.db)?;
-    let indexer = if db.library_root()?.is_some() {
-        Some(IndexerController::start(paths, MediaTools::installed()?)?)
-    } else {
-        None
-    };
-    let window = AppWindow::new()?;
-    window.run()?;
-    if let Some(worker) = indexer {
-        worker.shutdown();
-    }
-    Ok(())
+enum Request {
+    Filter(FeedQuery),
+    Page(u64, usize),
+    Preview(u64, i64, String),
+    Refresh(u64, i64),
+    Index(u64, IndexEvent),
+    Browse(i32),
+    Toggle,
+    Check,
+    Quit,
 }
 
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let paths = AppPaths::resolve()?;
+    let window = AppWindow::new()?;
+    let (tx, rx) = mpsc::channel::<Request>();
+    window.set_cards(ModelRc::new(Cards::new(tx.clone())));
+    let queries = tx.clone();
+    window.on_query(move |tab, dir, search, title| {
+        let _ = queries.send(Request::Filter(FeedQuery {
+            search: search.to_string(),
+            rel_dir: (tab == 1).then(|| dir.to_string()),
+            continuing: tab == 2,
+            sort: if title { Sort::Title } else { Sort::Added },
+            ..Default::default()
+        }));
+    });
+    let pause = tx.clone();
+    window.on_toggle_pause(move || {
+        let _ = pause.send(Request::Toggle);
+    });
+    let browse = tx.clone();
+    window.on_browse(move |index| {
+        let _ = browse.send(Request::Browse(index));
+    });
+    let check = tx.clone();
+    window.on_check_volume(move || {
+        let _ = check.send(Request::Check);
+    });
+
+    let library = library::Library::open(paths, tx.clone(), window.as_weak())?;
+    let service = std::thread::Builder::new()
+        .name("library-views".into())
+        .spawn(move || library.run(rx))?;
+    let _events = volume_events::listen(tx.clone());
+    let result = window.run();
+    let _ = tx.send(Request::Quit);
+    service.join().map_err(|_| "Library thread panicked")?;
+    result?;
+    Ok(())
+}
 #[cfg(test)]
 mod tests {
     use rusqlite::{Connection, params};

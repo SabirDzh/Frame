@@ -14,6 +14,44 @@ pub struct AppPaths {
 }
 
 impl AppPaths {
+    /// Slot zero keeps the original schema and location of the first library.
+    pub fn library(&self, slot: u32) -> io::Result<Self> {
+        self.validate()?;
+        if slot == 0 {
+            return Ok(self.clone());
+        }
+        let parent = directory(&self.data, "libraries")?;
+        Self::under(&directory(&parent, &slot.to_string())?)
+    }
+
+    pub(crate) fn storage_root(&self) -> &Path {
+        self.data
+            .ancestors()
+            .nth(3)
+            .filter(|p| {
+                p.file_name().is_some_and(|s| s == "LocalVideoLibrary")
+                    && self.data.starts_with(p.join("libraries"))
+            })
+            .unwrap_or(&self.data)
+    }
+
+    /// Only the generated name is allowed, even if a database row was modified.
+    pub fn preview_bytes(&self, id: i64, name: &str) -> Option<Vec<u8>> {
+        use std::io::Read;
+        if name != format!("{id}.jpg") || self.thumbs.canonicalize().ok()? != self.thumbs {
+            return None;
+        }
+        let path = self.thumbs.join(name);
+        check_output(&path).ok()?;
+        let mut bytes = Vec::new();
+        fs::File::open(path)
+            .ok()?
+            .take(2_097_153)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        (bytes.len() <= 2_097_152 && bytes.starts_with(&[0xff, 0xd8])).then_some(bytes)
+    }
+
     pub(crate) fn validate(&self) -> io::Result<()> {
         if self.db.parent() != Some(&self.data)
             || self.thumbs != self.data.join("thumbs")

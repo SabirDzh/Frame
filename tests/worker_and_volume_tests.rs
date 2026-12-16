@@ -455,3 +455,93 @@ fn closing_during_indexing_preserves_the_queue_and_last_position() {
             .any(|entry| entry.unwrap().file_type().unwrap().is_dir())
     );
 }
+
+#[test]
+fn picking_another_root_keeps_relative_paths_thumbnails_and_history_separate() {
+    use local_video_library::volume::{child_directories, local_directory};
+    let temp = Temp::new();
+    let (a, base, original) = new_library(&temp);
+    let b = a.join("Другой каталог %_");
+    fs::create_dir(&b).unwrap();
+    assert!(child_directories(&a).unwrap().contains(&b));
+    assert_eq!(local_directory(&b).unwrap(), b.canonicalize().unwrap());
+    let first = save_root(&a).unwrap();
+    let second = save_root(&b).unwrap();
+    assert_eq!(original.active_library().unwrap(), 0);
+    let slot = original.library_slot(&second).unwrap();
+    assert!(slot > 0);
+    let paths = base.library(slot).unwrap();
+    let other = Db::open(&paths.db).unwrap();
+    other.save_library_root(&second).unwrap();
+    assert_ne!(base.thumbs, paths.thumbs);
+    for (db, dir, position) in [(&original, &base, 10), (&other, &paths, 55)] {
+        let id = db.upsert_scanned_file("film.mp4", 8, 3).unwrap();
+        db.save_position(id, position).unwrap();
+        fs::write(dir.thumbs.join("1.jpg"), [0xff, 0xd8, position as u8]).unwrap();
+        assert_eq!(dir.preview_bytes(1, "1.jpg").unwrap()[2], position as u8);
+        assert!(dir.preview_bytes(1, "../1.jpg").is_none());
+        assert!(dir.preview_bytes(2, "1.jpg").is_none());
+    }
+    original.activate_library(slot).unwrap();
+    drop(original);
+    let registry = Db::open(&base.db).unwrap();
+    assert_eq!(registry.active_library().unwrap(), slot);
+    assert_eq!(registry.library_slot(&second).unwrap(), slot);
+    assert!(registry.activate_library(1000).is_err());
+    assert_eq!(registry.active_library().unwrap(), slot);
+    registry
+        .activate_library(registry.library_slot(&first).unwrap())
+        .unwrap();
+    assert_eq!(registry.active_library().unwrap(), 0);
+    assert_eq!(registry.position(1).unwrap(), Some(10));
+    assert_eq!(other.position(1).unwrap(), Some(55));
+}
+
+#[test]
+fn index_events_follow_commits_and_no_refresh_is_sent_for_cached_files() {
+    use local_video_library::scanner::worker::IndexEvent;
+    let temp = Temp::new();
+    let (source, paths, db) = new_library(&temp);
+    fixture(&source.join("Готово.mp4"), true);
+    fs::write(source.join("Ошибка.mp4"), b"broken").unwrap();
+    for round in 0..2 {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = IndexerController::start_notifying(paths.clone(), tools(), move |e| {
+            let _ = tx.send(e);
+        })
+        .unwrap();
+        let mut ids = Vec::new();
+        let mut seen = false;
+        loop {
+            let event = rx.recv_timeout(Duration::from_secs(30)).unwrap();
+            match event {
+                IndexEvent::Scanned(counts) => {
+                    assert_eq!(counts.pending, if round == 0 { 2 } else { 0 });
+                    seen = true;
+                }
+                IndexEvent::Card(id) => {
+                    assert!(seen);
+                    let card = db.video_card(id).unwrap().unwrap();
+                    assert!(card.status == "done" || card.status == "failed");
+                    if card.status == "done" {
+                        assert!(paths.preview_bytes(id, &card.thumb_path.unwrap()).is_some());
+                    }
+                    ids.push(id);
+                }
+                IndexEvent::State
+                    if seen
+                        && worker.state().phase == Phase::Idle
+                        && ids.len() == if round == 0 { 2 } else { 0 } =>
+                {
+                    break;
+                }
+                IndexEvent::State => {}
+            }
+        }
+        assert!(rx.try_iter().all(|e| !matches!(e, IndexEvent::Card(_))));
+        if round == 0 {
+            assert_ne!(ids[0], ids[1]);
+        }
+        worker.shutdown();
+    }
+}

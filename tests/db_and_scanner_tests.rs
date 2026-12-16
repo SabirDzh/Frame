@@ -164,3 +164,128 @@ fn unsafe_database_links_are_rejected_before_an_sqlite_write() {
         assert_eq!(fs::read(&file).unwrap(), b"read only");
     }
 }
+
+#[test]
+fn feed_pagination_and_folders() {
+    use local_video_library::db::Sort;
+    use std::collections::BTreeSet;
+    let temp = Temp::new();
+    let file = temp.path().join("feed.sqlite");
+    let db = Db::open(&file).unwrap();
+    let conn = Connection::open(&file).unwrap();
+    for index in 0..2500 {
+        let folder = match index % 5 {
+            0 => "Проекты/Лето/Крым",
+            1 => "Проекты/Зима",
+            2 => "Проекты/Лето",
+            3 => "Проекты_100%/Море",
+            _ => "Архив",
+        };
+        let title = format!("Видео {:04}", (index * 37) % 2500);
+        let id = db
+            .upsert_scanned_file(&format!("{folder}/{title}.mp4"), 100, 55)
+            .unwrap();
+        conn.execute(
+            "UPDATE videos SET added_at=?1 WHERE id=?2",
+            params![index / 3, id],
+        )
+        .unwrap();
+    }
+    assert_eq!(db.count_feed(&FeedQuery::default()).unwrap(), 2500);
+    for sort in [Sort::Added, Sort::Title] {
+        let mut ids = BTreeSet::new();
+        let mut previous = (i64::MAX, i64::MAX);
+        for page in 0..25 {
+            let cards = db
+                .query_feed(&FeedQuery {
+                    sort,
+                    offset: page * 100,
+                    ..Default::default()
+                })
+                .unwrap();
+            assert_eq!(cards.len(), 100);
+            for (i, c) in cards.iter().enumerate() {
+                assert!(ids.insert(c.id));
+                match sort {
+                    Sort::Added => assert!((c.added_at, c.id) < previous),
+                    Sort::Title => {
+                        assert_eq!(c.title, format!("Видео {:04}", page as usize * 100 + i))
+                    }
+                }
+                previous = (c.added_at, c.id);
+            }
+        }
+        assert_eq!(ids.len(), 2500);
+        assert!(
+            db.query_feed(&FeedQuery {
+                sort,
+                offset: 2500,
+                ..Default::default()
+            })
+            .unwrap()
+            .is_empty()
+        );
+    }
+    let folders = db.child_folders("", "").unwrap();
+    let names: Vec<_> = folders.iter().map(|d| (d.name.as_str(), d.count)).collect();
+    assert_eq!(
+        names,
+        [("Архив", 500), ("Проекты", 1500), ("Проекты_100%", 500)]
+    );
+    let sub = db.child_folders("Проекты", "").unwrap();
+    assert_eq!(sub.len(), 2);
+    assert_eq!(sub[1].name, "Лето");
+    assert_eq!(sub[1].count, 1000);
+    assert_eq!(
+        db.child_folders("Проекты/Лето", "").unwrap()[0].name,
+        "Крым"
+    );
+    assert_eq!(
+        db.child_folders("Проекты_100%", "").unwrap()[0].name,
+        "Море"
+    );
+    assert!(db.child_folders("Проекты", "_").unwrap().is_empty());
+    let direct = FeedQuery {
+        rel_dir: Some("Проекты/Лето".into()),
+        ..Default::default()
+    };
+    assert_eq!(db.count_feed(&direct).unwrap(), 500);
+    assert!(
+        db.query_feed(&direct)
+            .unwrap()
+            .iter()
+            .all(|v| v.rel_dir == "Проекты/Лето")
+    );
+}
+
+#[test]
+fn continue_feed_excludes_finished_and_unstarted_and_searches_titles() {
+    let tmp = Temp::new();
+    let db = Db::open(&tmp.path().join("progress.sqlite")).unwrap();
+    for (name, position) in [
+        ("Ноль", 0),
+        ("Ещё", 50),
+        ("Просмотрено", 100),
+        ("Середина", 25),
+    ] {
+        let id = db
+            .upsert_scanned_file(&format!("Папка/{name}.mp4"), 5, 0)
+            .unwrap();
+        let job = db.next_pending_job().unwrap().unwrap();
+        db.finish_job(&job, 100, &format!("{id}.jpg")).unwrap();
+        db.save_position(id, position).unwrap();
+    }
+    let mut q = FeedQuery {
+        continuing: true,
+        ..Default::default()
+    };
+    assert_eq!(db.count_feed(&q).unwrap(), 2);
+    let list = db.query_feed(&q).unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0].title, "Середина");
+    assert_eq!(list[0].position_ms, Some(25));
+    q.search = "ЕЩЁ".into();
+    assert_eq!(db.count_feed(&q).unwrap(), 1);
+    let id = db.query_feed(&q).unwrap()[0].id;
+    assert_eq!(db.video_card(id).unwrap().unwrap().title, "Ещё");
+}

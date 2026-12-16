@@ -1,0 +1,111 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "common.slint";
+import { FolderTile, FolderData } from "folders.slint";
+
+export struct VideoData {
+    title: string,
+    folder: string,
+    duration: string,
+    preview: image,
+    ready: bool,
+    failed: bool,
+    fraction: float,
+}
+
+component VideoTile inherits Rectangle {
+    in property <VideoData> video;
+    in property <bool> continuing;
+    art := Rectangle {
+        y: 0px; height: root.width * 9 / 16;
+        background: #1d242a;
+        border-radius: 10px;
+        clip: true;
+        if root.video.ready: Image {
+            width: parent.width; height: parent.height;
+            source: root.video.preview;
+            image-fit: cover;
+        }
+        if !root.video.ready: Rectangle {
+            Image {
+                width: 33px; height: 33px;
+                y: (parent.height - self.height) / 2 - (root.video.failed ? 11px : 0px);
+                source: @image-url("icons/film.svg");
+                colorize: #54626e;
+            }
+            if root.video.failed: Text {
+                y: parent.height / 2 + 11px; height: 18px;
+                text: "Нет превью"; font-size: 13px;
+                horizontal-alignment: center; color: Theme.muted;
+            }
+        }
+        if root.video.duration != "": Rectangle {
+            x: parent.width - self.width - 9px;
+            y: parent.height - self.height - (root.continuing ? 13px : 9px);
+            width: duration-text.preferred-width + 12px; height: 22px;
+            background: #080b10d9;
+            border-radius: 5px;
+            duration-text := Text {
+                text: root.video.duration; vertical-alignment: center;
+                horizontal-alignment: center;
+                font-size: 12px; font-weight: 600; color: #ffffff;
+            }
+        }
+        if root.continuing && root.video.fraction > 0: Rectangle {
+            height: 4px; y: parent.height - self.height;
+            background: #ffffff44;
+            Rectangle {
+                x: 0px; width: parent.width * root.video.fraction; background: Theme.mint;
+            }
+        }
+    }
+    Text {
+        x: 1px; y: art.height + 9px; width: root.width - 2px; height: 21px;
+        text: root.video.title; color: Theme.fg; font-size: 15px; font-weight: 600;
+        overflow: elide;
+    }
+    if root.video.folder != "": Image {
+        x: 1px; y: art.height + 35px; width: 15px; height: 15px;
+        source: @image-url("icons/folder.svg"); colorize: Theme.muted;
+    }
+    Text {
+        x: 22px; y: art.height + 33px; width: root.width - 23px; height: 18px;
+        text: root.video.folder; color: Theme.muted; font-size: 13px;
+        overflow: elide;
+    }
+}
+
+export component Feed inherits Rectangle {
+    in property <[VideoData]> cards;
+    in property <[FolderData]> folders;
+    in property <bool> continuing;
+    callback enter(string);
+    public function rewind() { list.content-y = 0px; }
+    private property <int> columns: max(2, floor((self.width + 20px) / 274px));
+    private property <length> tile-width: floor((self.width - (columns - 1) * 20px) / columns / 1px) * 1px;
+    private property <int> folder-rows: ceil(folders.length / columns);
+    private property <int> video-rows: ceil(cards.length / columns);
+    list := ListView {
+        x: 0px; width: root.width + 20px; height: root.height;
+        horizontal-scrollbar-policy: always-off;
+        for row[i] in root.folder-rows + root.video-rows: Rectangle {
+            width: root.width;
+            height: i < root.folder-rows ? 86px : root.tile-width * 9 / 16 + 77px;
+            if i < root.folder-rows: Rectangle {
+                for col[j] in min(root.columns,root.folders.length - i * root.columns): FolderTile {
+                    x: j * (root.tile-width + 20px); y: 0px;
+                    width: root.tile-width; height: 68px;
+                    folder: root.folders[i * root.columns + j];
+                    enter => { root.enter(self.folder.name); }
+                }
+            }
+            if i >= root.folder-rows: Rectangle {
+                for col[j] in min(root.columns,root.cards.length - (i - root.folder-rows) * root.columns): VideoTile {
+                    x: j * (root.tile-width + 20px); y: 0px;
+                    width: root.tile-width; height: parent.height;
+                    video: root.cards[(i - root.folder-rows) * root.columns + j];
+                    continuing: root.continuing;
+                }
+            }
+        }
+    }
+}

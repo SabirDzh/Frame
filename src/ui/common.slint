@@ -1,0 +1,77 @@
+export global Theme {
+    out property <color> bg: #101316;
+    out property <color> panel: #1b2025;
+    out property <color> line: #2b3136;
+    out property <color> fg: #f3f5f7;
+    out property <color> muted: #9da8b2;
+    out property <color> mint: #69e4be;
+    out property <color> amber: #ffcb82;
+}
+
+export component Action inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> primary;
+    in property <bool> usable: true;
+    in property <bool> has-icon: true;
+    callback activated();
+    height: 40px;
+    border-radius: 9px;
+    border-width: primary ? 0px : 1px;
+    border-color: hit.has-hover ? #626d76 : #383f46;
+    background: primary ? (hit.pressed ? #46c39f : hit.has-hover ? #89efcf : Theme.mint)
+                        : (hit.pressed ? #171c20 : hit.has-hover ? #313841 : #22282e);
+    opacity: usable ? 1 : 0.45;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { if root.usable { root.activated(); } }
+    HorizontalLayout {
+        height: 18px;
+        y: (parent.height - self.height) / 2;
+        alignment: center;
+        spacing: 8px;
+        if root.has-icon: Image {
+            width: 18px; height: 18px;
+            source: root.icon;
+            colorize: root.primary ? #0b3025 : Theme.fg;
+        }
+        Text {
+            text: root.label;
+            vertical-alignment: center;
+            font-size: 14px; font-weight: 600;
+            color: root.primary ? #0b3025 : Theme.fg;
+        }
+    }
+    hit := TouchArea {
+        enabled: root.usable;
+        mouse-cursor: pointer;
+        clicked => { root.activated(); }
+    }
+}
+
+export component Tab inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> selected;
+    callback activated();
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { root.activated(); }
+    private property <color> ink: selected ? Theme.mint : hit.has-hover ? Theme.fg : Theme.muted;
+    Image {
+        x: 0px; width: 19px; height: 19px;
+        source: root.icon; colorize: root.ink;
+    }
+    Text {
+        x: 27px; text: root.label; color: root.ink;
+        font-size: 15px; font-weight: 600;
+    }
+    if selected: Rectangle {
+        height: 3px; y: parent.height - self.height;
+        background: Theme.mint; border-radius: 2px;
+    }
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.activated(); }
+    }
+}

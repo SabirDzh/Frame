@@ -34,6 +34,56 @@ pub(crate) fn check_local_path(path: &Path) -> io::Result<()> {
     platform::check_local(path)
 }
 
+pub fn local_drives() -> io::Result<Vec<PathBuf>> {
+    platform::drives()
+}
+
+/// Check every component before following it, including on a second click
+/// after the directory list was displayed.
+pub fn local_directory(path: &Path) -> io::Result<PathBuf> {
+    check_local_path(path)?;
+    let mut current = PathBuf::new();
+    for part in path.components() {
+        current.push(part);
+        if matches!(part, std::path::Component::Prefix(_)) {
+            continue;
+        }
+        let m = current.symlink_metadata()?;
+        if !m.is_dir() || is_link(&m) {
+            return Err(io::Error::other("Expected a local directory"));
+        }
+    }
+    let canonical = path.canonicalize()?;
+    platform::inspect(&canonical)?;
+    Ok(canonical)
+}
+
+pub fn child_directories(path: &Path) -> io::Result<Vec<PathBuf>> {
+    let base = local_directory(path)?;
+    let mut names = Vec::new();
+    for entry in fs::read_dir(&base)?.flatten() {
+        let child = entry.path();
+        if entry
+            .file_name()
+            .to_str()
+            .is_none_or(|s| s.starts_with('.'))
+            || !child
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_dir() && !is_link(&m))
+        {
+            continue;
+        }
+        names.push(child);
+    }
+    names.sort_by_cached_key(|p| {
+        p.file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_lowercase()
+    });
+    Ok(names)
+}
+
 pub fn inspect_volume(path: &Path) -> Result<VolumeInfo, VolumeError> {
     check_local_path(path)?;
     Ok(platform::inspect(&path.canonicalize()?)?.1)
@@ -140,6 +190,14 @@ mod platform {
         }
         v.push(0);
         Ok(v)
+    }
+    pub(super) fn drives() -> io::Result<Vec<PathBuf>> {
+        let mask = unsafe { GetLogicalDrives() };
+        Ok((0..26)
+            .filter(|i| mask & (1 << i) != 0)
+            .map(|index| PathBuf::from(format!("{}:\\", (b'A' + index) as char)))
+            .filter(|p| check_local(p).is_ok())
+            .collect())
     }
     fn text(v: &[u16]) -> OsString {
         OsString::from_wide(&v[..v.iter().position(|&n| n == 0).unwrap_or(v.len())])
@@ -371,7 +429,17 @@ mod platform {
         };
         Ok((logical.to_path_buf(), info))
     }
-    pub(super) fn mounts(guid: &str) -> io::Result<Vec<PathBuf>> {
+    pub(super) fn drives() -> io::Result<Vec<PathBuf>> {
+        let mut drives = vec![PathBuf::from("/")];
+        for stat in filesystems()? {
+            let path = name(&stat);
+            if stat.flags & LOCAL != 0 && path.parent() == Some(Path::new("/Volumes")) {
+                drives.push(path.to_path_buf());
+            }
+        }
+        Ok(drives)
+    }
+    fn filesystems() -> io::Result<Vec<StatFs>> {
         let n = unsafe { getfsstat(std::ptr::null_mut(), 0, NOWAIT) };
         if n < 0 {
             return Err(io::Error::last_os_error());
@@ -387,12 +455,12 @@ mod platform {
         if count < 0 {
             return Err(io::Error::last_os_error());
         }
+        list.truncate(count as usize);
+        Ok(list)
+    }
+    pub(super) fn mounts(guid: &str) -> io::Result<Vec<PathBuf>> {
         let mut paths = Vec::new();
-        for stat in list
-            .iter()
-            .take(count as usize)
-            .filter(|s| s.flags & LOCAL != 0)
-        {
+        for stat in filesystems()?.iter().filter(|s| s.flags & LOCAL != 0) {
             let path = name(stat);
             if uuid(path).is_ok_and(|vol| vol.volume_guid == guid) {
                 if stat.flags_ext & 1 != 0 {

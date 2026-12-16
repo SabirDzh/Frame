@@ -27,6 +27,13 @@ pub enum Phase {
     Stopped,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum IndexEvent {
+    State,
+    Scanned(crate::db::QueueCounts),
+    Card(i64),
+}
+
 #[derive(Clone, Debug)]
 pub struct IndexerState {
     pub phase: Phase,
@@ -46,6 +53,7 @@ struct Control {
 struct Shared {
     control: Mutex<Control>,
     changed: Condvar,
+    notify: Box<dyn Fn(IndexEvent) + Send + Sync>,
 }
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, Control> {
@@ -75,7 +83,11 @@ impl Shared {
             if c.state.user_paused || c.state.player_active {
                 c.state.phase = Phase::Paused;
             } else if let Some(active) = phase {
+                let changed = c.state.phase != active;
                 c.state.phase = active;
+                if changed {
+                    (self.notify)(IndexEvent::State);
+                }
                 return Ok(());
             } else if c.scan_requested {
                 c.scan_requested = false;
@@ -84,10 +96,12 @@ impl Shared {
                 c.state.generated = 0;
                 c.state.failed = 0;
                 c.state.last_error = None;
+                (self.notify)(IndexEvent::State);
                 return Ok(());
             } else if c.state.phase == Phase::Paused {
                 c.state.phase = previous;
             }
+            (self.notify)(IndexEvent::State);
             c = self.changed.wait(c).unwrap_or_else(|e| e.into_inner());
         }
     }
@@ -100,6 +114,15 @@ pub struct IndexerController {
 
 impl IndexerController {
     pub fn start(paths: AppPaths, tools: MediaTools) -> io::Result<Self> {
+        Self::start_notifying(paths, tools, |_| {})
+    }
+
+    /// The callback only queues events. It must not call back into the controller.
+    pub fn start_notifying(
+        paths: AppPaths,
+        tools: MediaTools,
+        notify: impl Fn(IndexEvent) + Send + Sync + 'static,
+    ) -> io::Result<Self> {
         paths.validate()?;
         tools.validate()?;
         // A second process must not pick up the same pending row. The OS releases
@@ -132,6 +155,7 @@ impl IndexerController {
                 persist_pause: false,
             }),
             changed: Condvar::new(),
+            notify: Box::new(notify),
         });
         let worker = shared.clone();
         let handle = thread::Builder::new()
@@ -149,6 +173,7 @@ impl IndexerController {
                     }
                     _ => c.state.phase = Phase::Stopped,
                 }
+                (worker.notify)(IndexEvent::State);
             })?;
         Ok(Self {
             shared,
@@ -246,7 +271,7 @@ fn run(shared: &Shared, db: &Db, paths: &AppPaths, tools: &MediaTools) -> io::Re
             shared.lock().state.phase = Phase::Disconnected;
             continue;
         };
-        let scan_result = scan(&root, db, Some(&paths.data), || {
+        let scan_result = scan(&root, db, Some(paths.storage_root()), || {
             shared.ready(db, Some(Phase::Scanning))
         });
         if !connected(&root, &saved) {
@@ -255,6 +280,7 @@ fn run(shared: &Shared, db: &Db, paths: &AppPaths, tools: &MediaTools) -> io::Re
         }
         let stats = scan_result?;
         shared.lock().state.scanned = stats.matched;
+        (shared.notify)(IndexEvent::Scanned(db.queue_counts().map_err(db_error)?));
         loop {
             shared.ready(db, Some(Phase::Indexing))?;
             let Some(job) = db.next_pending_job().map_err(db_error)? else {
@@ -293,6 +319,7 @@ fn run(shared: &Shared, db: &Db, paths: &AppPaths, tools: &MediaTools) -> io::Re
                         .map_err(db_error)?
                     {
                         shared.lock().state.generated += 1;
+                        (shared.notify)(IndexEvent::Card(job.video_id));
                     }
                 }
                 Err(e) => {
@@ -304,6 +331,7 @@ fn run(shared: &Shared, db: &Db, paths: &AppPaths, tools: &MediaTools) -> io::Re
                         if let Some(err) = log_error {
                             state.state.last_error = Some(err.to_string());
                         }
+                        (shared.notify)(IndexEvent::Card(job.video_id));
                     }
                 }
             }

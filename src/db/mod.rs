@@ -1,5 +1,6 @@
 mod playback;
 mod queue;
+mod selection;
 mod videos;
 
 pub use queue::{IndexJob, QueueCounts};
@@ -7,7 +8,7 @@ use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
 use std::path::Path;
-pub use videos::{FeedQuery, Sort, VideoCard};
+pub use videos::{FeedQuery, Folder, Sort, VideoCard};
 
 #[derive(Debug)]
 pub enum DbError {
