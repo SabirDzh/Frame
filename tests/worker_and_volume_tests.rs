@@ -651,3 +651,99 @@ fn libvlc_local_video_long_unicode_path_pause_seek_end_and_read_only() {
     assert_eq!(fs::read(&path).unwrap(), before);
     assert_eq!(path.metadata().unwrap().modified().unwrap(), modified);
 }
+
+#[test]
+fn acceptance_large_scan_keeps_cached_video_and_pages_all_3072_paths() {
+    use local_video_library::{db::Sort, scanner::scan_directory};
+
+    let tmp = Temp::new();
+    let (source, paths, db) = new_library(&tmp);
+    let path = |i: usize| source.join(format!("Клип {i:04}.mp4"));
+    fixture(&path(0), false);
+    let first = IndexerController::start(paths.clone(), tools()).unwrap();
+    wait_phase(&first, Phase::Idle);
+    first.shutdown();
+    assert_eq!(first.state().generated, 1);
+    let saved = db.query_feed(&FeedQuery::default()).unwrap().remove(0);
+    db.save_position(saved.id, 830).unwrap();
+    let jpg = paths.thumbs.join(saved.thumb_path.unwrap());
+    let modified = jpg.metadata().unwrap().modified().unwrap();
+
+    // Four independent fixtures keep the number of hard links per file
+    // below the NTFS limit. Each path is a separate card in the library.
+    for i in 1..3072 {
+        if i % 768 == 0 {
+            fs::copy(path(0), path(i)).unwrap();
+        } else {
+            fs::hard_link(path(i - i % 768), path(i)).unwrap();
+        }
+    }
+    let scan = scan_directory(&source, &db).unwrap();
+    assert_eq!(scan.matched, 3072);
+    assert_eq!(scan.skipped, 0);
+    let counts = db.queue_counts().unwrap();
+    assert_eq!((counts.done, counts.pending, counts.failed), (1, 3071, 0));
+    let pending = db.next_pending_job().unwrap().unwrap().video_id;
+    drop(db);
+    let db = Db::open(&paths.db).unwrap();
+    let mut query = FeedQuery {
+        sort: Sort::Title,
+        ..Default::default()
+    };
+    assert_eq!(db.count_feed(&query).unwrap(), 3072);
+    for page in 0..31 {
+        query.offset = page * 100;
+        let cards = db.query_feed(&query).unwrap();
+        assert_eq!(cards.len(), if page == 30 { 72 } else { 100 });
+        for (i, card) in cards.iter().enumerate() {
+            let number = page as usize * 100 + i;
+            assert_eq!(card.rel_path, format!("Клип {number:04}.mp4"));
+        }
+    }
+    query.offset = 0;
+    query.search = "2986".into();
+    let found = db.query_feed(&query).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].title, "Клип 2986");
+    assert_eq!(db.next_pending_job().unwrap().unwrap().video_id, pending);
+    assert_eq!(db.queue_counts().unwrap(), counts);
+    assert_eq!(db.position(saved.id).unwrap(), Some(830));
+    assert_eq!(jpg.metadata().unwrap().modified().unwrap(), modified);
+}
+
+#[test]
+fn acceptance_disconnected_root_preserves_real_thumbnail_and_resume_on_restart() {
+    use local_video_library::volume::SavedLibraryRoot;
+    let tmp = Temp::new();
+    let (source, paths, db) = new_library(&tmp);
+    fixture(&source.join("Просмотр.mp4"), false);
+    let run = || {
+        let worker = IndexerController::start(paths.clone(), tools()).unwrap();
+        wait_phase(&worker, Phase::Idle);
+        let state = worker.state();
+        worker.shutdown();
+        (state.generated, state.failed)
+    };
+    assert_eq!(run(), (1, 0));
+    let card = db.query_feed(&FeedQuery::default()).unwrap().remove(0);
+    db.save_position(card.id, 1_103).unwrap();
+    let thumb = paths.thumbs.join(card.thumb_path.unwrap());
+    let before = fs::read(&thumb).unwrap();
+    let modified = thumb.metadata().unwrap().modified().unwrap();
+    let saved = db.library_root().unwrap().unwrap();
+    let wrong = SavedLibraryRoot {
+        volume_serial: saved.volume_serial ^ 1,
+        ..saved.clone()
+    };
+    assert_eq!(resolve_root_path(&wrong), VolumeStatus::Disconnected);
+    assert!(db.save_library_root(&wrong).is_err());
+    drop(db);
+    let db = Db::open(&paths.db).unwrap();
+    assert_eq!(db.library_root().unwrap().as_ref(), Some(&saved));
+    assert_eq!(resolve_root_path(&saved), VolumeStatus::Available(source));
+    assert_eq!(run(), (0, 0));
+    assert_eq!(db.position(card.id).unwrap(), Some(1_103));
+    assert_eq!(fs::read(&thumb).unwrap(), before);
+    assert_eq!(thumb.metadata().unwrap().modified().unwrap(), modified);
+    assert_eq!(db.queue_counts().unwrap().pending, 0);
+}
