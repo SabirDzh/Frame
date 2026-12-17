@@ -4,6 +4,11 @@
 set -eu -o pipefail
 out=${1:?output directory}
 notices=${2:?license directory with FFmpeg and VideoLAN subdirectories}
+case ${3:-all} in
+    all) architectures=(arm64 x86_64) ;;
+    arm64|x86_64) architectures=("$3") ;;
+    *) echo "Expected arm64, x86_64 or all" >&2; exit 2 ;;
+esac
 mkdir -p "$out" target
 stage=$(mktemp -d "$PWD/target/Frame.XXXXXX")
 echo "Packaging in $stage"
@@ -19,7 +24,7 @@ copy_slice() {
     [[ $(lipo -archs "$dest") == "$arch" ]]
 }
 
-for arch in arm64 x86_64; do
+for arch in "${architectures[@]}"; do
     triple="${arch/arm64/aarch64}-apple-darwin"
     args=(--target "$triple")
     binary="target/$triple/release/local-video-library"
@@ -65,6 +70,7 @@ for arch in arm64 x86_64; do
     ditto -c -k --norsrc --keepParent "$app" "$out/Frame-macOS-$arch.zip"
 done
 
+[[ ${3:-all} == all ]] || exit 0
 win="$stage/Frame"
 mkdir -p "$win/tools"
 cp target/x86_64-pc-windows-gnu/release/local-video-library.exe "$win/Frame.exe"

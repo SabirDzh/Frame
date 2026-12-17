@@ -1,0 +1,146 @@
+name: Build Frame
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: frame-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    name: ${{ matrix.package }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            package: Frame-macOS-arm64
+            host: aarch64-apple-darwin
+            sha256: 693b5b5c678b019414d12076d646b70ad1b80b00bbe7ec01b46b4491f0121f36
+          - runner: macos-15-intel
+            package: Frame-macOS-x86_64
+            host: x86_64-apple-darwin
+            sha256: d5c6acc5534a7d38536f40ec4a629bad41c78d8de43492881da8bd3b40497937
+          - runner: windows-2025
+            package: Frame-Windows-x64
+            host: x86_64-pc-windows-msvc
+            sha256: f9107ffb86c4de18210b97d8ddd1619ab6590fc073749cca7851554cb52ad2a0
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      PACKAGE: ${{ matrix.package }}
+      RUNTIME_SHA256: ${{ matrix.sha256 }}
+      RUST_HOST: ${{ matrix.host }}
+
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Check native toolchain
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc -vV | tr -d '\r' | grep -Fx "host: $RUST_HOST"
+          cargo --version
+
+      - name: Cache Cargo downloads
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+          key: registry-${{ matrix.host }}-${{ hashFiles('Cargo.lock') }}
+
+      # Reuse only the pinned FFmpeg 9.1 / LibVLC 3.0.24 files and notices.
+      # Never run or ship the previous Frame executable.
+      - name: Verify the media runtime archive
+        shell: bash
+        run: |
+          curl --fail --location --retry 3 --proto '=https' --proto-redir '=https' \
+            -o media.zip "https://github.com/SabirDzh/Frame/releases/download/v0.1.1/$PACKAGE.zip"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            echo "$RUNTIME_SHA256  media.zip" | shasum -a 256 -c -
+          else
+            echo "$RUNTIME_SHA256  media.zip" | sha256sum -c -
+          fi
+          cargo fetch --locked --target "$RUST_HOST"
+
+      - name: Test and package macOS
+        if: runner.os == 'macOS'
+        shell: zsh -e {0}
+        run: |
+          set -uo pipefail
+          arch=$(uname -m)
+          [[ "$PACKAGE" == "Frame-macOS-$arch" ]]
+          ditto -x -k media.zip "$RUNNER_TEMP/media"
+          runtime="$RUNNER_TEMP/media/Frame.app/Contents"
+          mkdir -p target/media-tools target/libvlc
+          ditto "$runtime/Helpers" target/media-tools/macos
+          ditto "$runtime/Frameworks" target/libvlc/macos
+          zsh scripts/package.zsh dist "$runtime/Resources" "$arch"
+          ditto -x -k "dist/$PACKAGE.zip" "$RUNNER_TEMP/built"
+          app="$RUNNER_TEMP/built/Frame.app"
+          codesign --verify --deep --strict --verbose=1 "$app"
+          [[ $(lipo -archs "$app/Contents/MacOS/Frame") == "$arch" ]]
+          export LVL_TEST_TOOLS="$app/Contents/Helpers"
+          export LVL_TEST_VLC="$app/Contents/Frameworks"
+          export FRAME_VLC_CACHE="$app/Contents/Resources/plugins.dat"
+          cargo test --frozen -- --test-threads=1
+
+      - name: Test and package Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $sdk = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          $rc = Get-ChildItem "$sdk\*\x64\rc.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$rc) { throw 'Windows SDK resource compiler not found' }
+          $env:PATH = "$($rc.DirectoryName);$env:PATH"
+          Expand-Archive media.zip "$env:RUNNER_TEMP\media"
+          $runtime = "$env:RUNNER_TEMP\media\Frame"
+          $stage = "$env:RUNNER_TEMP\stage\Frame"
+          New-Item -ItemType Directory -Force $stage, dist | Out-Null
+          foreach ($dir in 'tools', 'FFmpeg', 'VideoLAN') {
+            Copy-Item "$runtime\$dir" $stage -Recurse
+          }
+          $env:LVL_TEST_TOOLS = "$stage\tools"
+          $env:LVL_TEST_VLC = $stage
+          cargo test --frozen -- --test-threads=1
+          cargo build --frozen --release
+          Copy-Item target\release\local-video-library.exe "$stage\Frame.exe"
+          Compress-Archive -Path $stage -DestinationPath "dist\$env:PACKAGE.zip"
+
+      - name: Record archive digest
+        shell: bash
+        run: |
+          cd dist
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            shasum -a 256 "$PACKAGE.zip" > "$PACKAGE.sha256"
+          else
+            sha256sum "$PACKAGE.zip" > "$PACKAGE.sha256"
+          fi
+          cat "$PACKAGE.sha256" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload tested archive and checksum
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.package }}
+          path: |
+            dist/${{ matrix.package }}.zip
+            dist/${{ matrix.package }}.sha256
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
