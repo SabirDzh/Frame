@@ -93,6 +93,72 @@ pub struct VideoCard {
     pub position_ms: Option<i64>,
 }
 
+// SQLite's BINARY order is lexical. Prefix digit runs with the size of
+// their significant part, so even numbers larger than u64 sort naturally.
+// Keep this separate from title_fold: searches must still find "002".
+fn title_key(folded: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(folded.len());
+    let mut rest = folded;
+    while let Some(i) = rest.find(|c: char| c.is_ascii_digit()) {
+        let (prefix, digits) = rest.split_at(i);
+        out.push_str(prefix);
+        let end = digits
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(digits.len());
+        let value = digits[..end].trim_start_matches('0');
+        write!(out, "0{:08x}{value}", value.len()).unwrap();
+        rest = &digits[end..];
+    }
+    out.push_str(rest);
+    out.replace('ё', "е")
+}
+
+// Additive migration. Older Frame versions can still write rows, which
+// will have a NULL key until this library is reopened by a newer client.
+pub(super) fn prepare_title_order(conn: &rusqlite::Connection) -> Result<()> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    if !tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+        params!["videos", "title_key"],
+        |r| r.get::<_, bool>(0),
+    )? {
+        tx.execute("ALTER TABLE videos ADD COLUMN title_key TEXT", params![])?;
+    }
+    tx.execute(
+        "CREATE INDEX IF NOT EXISTS idx_missing_key ON videos(id) WHERE title_key IS NULL",
+        params![],
+    )?;
+    {
+        let mut read =
+            tx.prepare("SELECT id,title_fold FROM videos WHERE title_key IS NULL LIMIT 256")?;
+        let mut write = tx.prepare("UPDATE videos SET title_key=?1 WHERE id=?2")?;
+        loop {
+            let rows = read
+                .query_map(params![], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            if rows.is_empty() {
+                break;
+            }
+            for (id, folded) in rows {
+                write.execute(params![title_key(&folded), id])?;
+            }
+        }
+    }
+    tx.execute(
+        "CREATE INDEX IF NOT EXISTS idx_natural_title ON videos(title_key,id) WHERE listed=1",
+        params![],
+    )?;
+    tx.execute(
+        "CREATE INDEX IF NOT EXISTS idx_natural_dir ON videos(rel_dir,title_key,id) WHERE listed=1",
+        params![],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
 // A scan may take minutes or pause at any entry. Its private TEMP table
 // neither holds a writer lock on the library nor publishes partial pages.
 pub(crate) struct ScanBatch<'a>(&'a Db);
@@ -113,28 +179,37 @@ impl ScanBatch<'_> {
         }
         let (dir, file) = path.rsplit_once('/').unwrap_or(("", path));
         let title = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+        let folded = title.to_lowercase();
         self.0
             .conn
-            .prepare_cached("INSERT INTO temp.scan_files VALUES(?1,?2,?3,?4,?5,?6)")?
-            .execute(params![path, dir, title, title.to_lowercase(), size, mtime])?;
+            .prepare_cached("INSERT INTO temp.scan_files VALUES(?1,?2,?3,?4,?5,?6,?7)")?
+            .execute(params![
+                path,
+                dir,
+                title,
+                folded,
+                size,
+                mtime,
+                title_key(&folded)
+            ])?;
         Ok(())
     }
 
-    pub(crate) fn publish(self) -> Result<()> {
+    pub(crate) fn publish(self) -> Result<bool> {
         let tx = Transaction::new_unchecked(&self.0.conn, TransactionBehavior::Immediate)?;
         // Keep IDs, history and cached results for absent or excluded files.
         // A returning path with the same fingerprint needs no decoding.
-        tx.execute(
+        let removed = tx.execute(
             "UPDATE videos SET listed=0 WHERE listed=1 AND rel_path NOT IN (SELECT rel_path FROM temp.scan_files)",
             params![],
         )?;
-        tx.execute(
+        let restored = tx.execute(
             "UPDATE videos SET listed=1 WHERE listed=0 AND rel_path IN (SELECT rel_path FROM temp.scan_files)",
             params![],
         )?;
-        tx.execute(
-            "INSERT INTO videos(rel_path,rel_dir,title,title_fold,size_bytes,mtime_unix,status,added_at)
-             SELECT rel_path,rel_dir,title,title_fold,size_bytes,mtime_unix,'pending',unixepoch()
+        let updated = tx.execute(
+            "INSERT INTO videos(rel_path,rel_dir,title,title_fold,size_bytes,mtime_unix,status,added_at,title_key)
+             SELECT rel_path,rel_dir,title,title_fold,size_bytes,mtime_unix,'pending',unixepoch(),title_key
              FROM temp.scan_files WHERE true
              ON CONFLICT(rel_path) DO UPDATE SET size_bytes=excluded.size_bytes,
                 mtime_unix=excluded.mtime_unix,status='pending',thumb_path=NULL,duration_ms=NULL,error_msg=NULL
@@ -146,7 +221,7 @@ impl ScanBatch<'_> {
             params![],
         )?;
         tx.commit()?;
-        Ok(())
+        Ok(removed + restored + updated > 0)
     }
 }
 
@@ -155,7 +230,7 @@ impl Db {
         self.conn.execute(
             "CREATE TEMP TABLE scan_files(
                 rel_path TEXT NOT NULL UNIQUE, rel_dir TEXT, title TEXT, title_fold TEXT,
-                size_bytes INTEGER, mtime_unix INTEGER)",
+                size_bytes INTEGER, mtime_unix INTEGER,title_key TEXT)",
             params![],
         )?;
         Ok(ScanBatch(self))
@@ -176,13 +251,14 @@ impl Db {
         self.conn
             .prepare_cached("UPDATE videos SET listed=1 WHERE rel_path=?1 AND listed=0")?
             .execute(params![rel_path])?;
+        let folded = title.to_lowercase();
         let id=self.conn.prepare_cached(
-            "INSERT INTO videos(rel_path,rel_dir,title,title_fold,size_bytes,mtime_unix,status,added_at)
-             VALUES(?1,?2,?3,?4,?5,?6,'pending',unixepoch())
+            "INSERT INTO videos(rel_path,rel_dir,title,title_fold,size_bytes,mtime_unix,status,added_at,title_key)
+             VALUES(?1,?2,?3,?4,?5,?6,'pending',unixepoch(),?7)
              ON CONFLICT(rel_path) DO UPDATE SET size_bytes=excluded.size_bytes,
                 mtime_unix=excluded.mtime_unix,status='pending',thumb_path=NULL,duration_ms=NULL,error_msg=NULL
              WHERE videos.size_bytes<>excluded.size_bytes OR videos.mtime_unix<>excluded.mtime_unix
-             RETURNING id")?.query_row(params![rel_path,dir,title,title.to_lowercase(),size_bytes,mtime_unix],|r|r.get(0)).optional()?;
+             RETURNING id")?.query_row(params![rel_path,dir,title,folded,size_bytes,mtime_unix,title_key(&folded)],|r|r.get(0)).optional()?;
         match id {
             Some(id) => Ok(id),
             None => Ok(self
@@ -213,9 +289,9 @@ impl Db {
         let mut stmt = self.conn.prepare_cached(
             match (filter.continuing, filter.rel_dir.is_some(), filter.sort) {
                 (true, _, Sort::Added) => feed!(history, history, "p.updated_at DESC,v.id DESC"),
-                (true, _, Sort::Title) => feed!(history, history, "v.title_fold,v.id"),
+                (true, _, Sort::Title) => feed!(history, history, "v.title_key,v.id"),
                 (_, true, Sort::Added) => feed!(feed, folder, "v.added_at DESC,v.id DESC"),
-                (_, true, Sort::Title) => feed!(feed, folder, "v.title_fold,v.id"),
+                (_, true, Sort::Title) => feed!(feed, folder, "v.title_key,v.id"),
                 // A sparse search can use the title index, then order just
                 // the matching videos by date. Broad searches page by date.
                 (false, false, Sort::Added)
@@ -224,7 +300,7 @@ impl Db {
                     feed!(feed, sparse, "v.added_at DESC,v.id DESC")
                 }
                 (_, _, Sort::Added) => feed!(feed, feed, "v.added_at DESC,v.id DESC"),
-                (_, _, Sort::Title) => feed!(feed, feed, "v.title_fold,v.id"),
+                (_, _, Sort::Title) => feed!(feed, feed, "v.title_key,v.id"),
             },
         )?;
         let rows = stmt.query_map(
@@ -308,7 +384,7 @@ impl Db {
                 count: row.get(1)?,
             });
         }
-        folders.sort_by_cached_key(|f| f.name.to_lowercase());
+        folders.sort_by_cached_key(|f| title_key(&f.name.to_lowercase()));
         Ok(folders)
     }
 }

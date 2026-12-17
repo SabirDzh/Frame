@@ -14,7 +14,8 @@ use std::{
 };
 use vlc_ffi as ffi;
 
-pub const RATES: [f32; 5] = [0.5, 1.0, 1.25, 1.5, 2.0];
+pub const RATES: [f32; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+pub const NORMAL_RATE: i32 = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Track {
@@ -133,10 +134,18 @@ fn input(path: &Path) -> io::Result<(CString, &'static CStr)> {
 
 impl VlcPlayer {
     pub fn new() -> io::Result<Self> {
+        Self::create(false)
+    }
+
+    pub fn new_preview() -> io::Result<Self> {
+        Self::create(true)
+    }
+
+    fn create(preview: bool) -> io::Result<Self> {
         let api = ffi::api()?;
         // avformat is used solely for FLV. All other demuxers are explicitly
         // selected by input(). Do not scan for external subtitles/segments.
-        let args = [
+        let mut args = vec![
             #[cfg(windows)]
             c"--aout=directsound",
             c"--ignore-config",
@@ -173,8 +182,11 @@ impl VlcPlayer {
             c"--no-osd",
             c"--no-playlist-autostart",
             c"--no-input-record-native",
-        ]
-        .map(CStr::as_ptr);
+        ];
+        if preview {
+            args.extend([c"--no-audio", c"--no-spu", c"--avcodec-threads=1"]);
+        }
+        let args: Vec<_> = args.into_iter().map(CStr::as_ptr).collect();
         let instance = unsafe { (api.new)(args.len() as i32, args.as_ptr()) };
         if instance.is_null() {
             return Err(io::Error::other("Не удалось запустить LibVLC"));
@@ -193,7 +205,15 @@ impl VlcPlayer {
                 frames::display,
                 ptr::from_mut(&mut *mailbox).cast(),
             );
-            (api.video_set_format_callbacks)(player, frames::setup, frames::cleanup);
+            (api.video_set_format_callbacks)(
+                player,
+                if preview {
+                    frames::setup_preview
+                } else {
+                    frames::setup
+                },
+                frames::cleanup,
+            );
         }
         Ok(Self {
             api,
@@ -291,6 +311,14 @@ impl VlcPlayer {
     pub fn toggle_pause(&mut self) {
         let pause = self.state() != State::Paused;
         unsafe { (self.api.media_player_set_pause)(self.player, i32::from(pause)) }
+    }
+    pub fn next_frame(&mut self) {
+        unsafe { (self.api.media_player_next_frame)(self.player) }
+    }
+    // LibVLC 3 exposes exact stepping only in the forward direction.
+    pub fn nominal_frame_ms(&self) -> Option<i64> {
+        let fps = unsafe { (self.api.media_player_get_fps)(self.player) };
+        (fps.is_finite() && (1.0..=1000.0).contains(&fps)).then(|| (1000. / fps).round() as i64)
     }
     pub fn seek_ms(&mut self, pos: i64) {
         let end = self.duration_ms();

@@ -639,7 +639,8 @@ fn index_events_follow_commits_and_no_refresh_is_sent_for_cached_files() {
                     assert!(count == 0 || count == 2, "partial snapshot published");
                     found = n;
                 }
-                IndexEvent::Scanned(counts) => {
+                IndexEvent::Scanned(counts, changed) => {
+                    assert_eq!(changed, round == 0);
                     assert!(found > 0, "missing live file count");
                     assert_eq!(db.count_feed(&FeedQuery::default()).unwrap(), 2);
                     assert!(db.snapshot_ready().unwrap());
@@ -948,4 +949,80 @@ fn acceptance_disconnected_root_preserves_real_thumbnail_and_resume_on_restart()
     assert_eq!(fs::read(&thumb).unwrap(), before);
     assert_eq!(thumb.metadata().unwrap().modified().unwrap(), modified);
     assert_eq!(db.queue_counts().unwrap().pending, 0);
+}
+
+#[test]
+fn restart_shows_catalog_while_checking_additions_and_resuming_previews() {
+    let tmp = Temp::new();
+    let (source, paths, db) = new_library(&tmp);
+    fixture(&source.join("Один.mp4"), false);
+    local_video_library::scanner::scan_directory(&source, &db).unwrap();
+    let id = db.next_pending_job().unwrap().unwrap().video_id;
+    db.save_position(id, 400).unwrap();
+    fixture(&source.join("Два.mp4"), false);
+    db.set_user_paused(true).unwrap();
+    let worker = IndexerController::start(paths.clone(), tools()).unwrap();
+    wait_phase(&worker, Phase::Paused);
+    assert_eq!(worker.state().scanned, 0);
+    assert!(db.snapshot_ready().unwrap());
+    assert_eq!(db.count_feed(&FeedQuery::default()).unwrap(), 1);
+    worker.resume_user();
+    wait_phase(&worker, Phase::Idle);
+    assert_eq!(worker.state().scanned, 2);
+    assert_eq!(worker.state().generated, 2);
+    fixture(&source.join("Три.mp4"), false);
+    worker.request_scan();
+    wait_phase(&worker, Phase::Idle);
+    assert_eq!(worker.state().scanned, 3);
+    assert_eq!(worker.state().generated, 1);
+    assert_eq!(db.queue_counts().unwrap().done, 3);
+    assert_eq!(db.position(id).unwrap(), Some(400));
+    worker.shutdown();
+    let resumed = IndexerController::start(paths, tools()).unwrap();
+    wait_phase(&resumed, Phase::Idle);
+    assert_eq!((resumed.state().scanned, resumed.state().generated), (3, 0));
+}
+
+#[test]
+fn hover_video_is_small_silent_and_does_not_save_history() {
+    use local_video_library::player::{State, VlcPlayer};
+    let temp = Temp::new();
+    let (source, _, db) = new_library(&temp);
+    let path = source.join("Карточка.mp4");
+    fs::write(&path, include_bytes!("fixtures/tones.mp4")).unwrap();
+    local_video_library::scanner::scan_directory(&source, &db).unwrap();
+    let id = db.next_pending_job().unwrap().unwrap().video_id;
+    let mut p = VlcPlayer::new_preview().unwrap();
+    p.open_file(&path.canonicalize().unwrap(), 0).unwrap();
+    let begin = Instant::now();
+    let mut frames = 0;
+    while frames < 2 {
+        if let Some(frame) = p.take_frame() {
+            assert!(frame.width() <= 320 && frame.height() <= 320);
+            frames += 1;
+        }
+        assert!(begin.elapsed() < Duration::from_secs(8) && p.state() != State::Failed);
+        thread::sleep(Duration::from_millis(12));
+    }
+    assert_eq!(p.audio_track(), -1);
+    let large = source.join("720.mp4");
+    generate_video(&large, "testsrc2=size=1280x720:rate=5:duration=1");
+    // VLC's vmem callbacks receive coded dimensions, which may contain
+    // alignment rows. Compare with the real full-size decoder on this OS.
+    let dimensions = |mut player: VlcPlayer| {
+        player.open_file(&large.canonicalize().unwrap(), 0).unwrap();
+        let start = Instant::now();
+        loop {
+            if let Some(frame) = player.take_frame() {
+                break (frame.width(), frame.height());
+            }
+            assert!(start.elapsed() < Duration::from_secs(8) && player.state() != State::Failed);
+            thread::sleep(Duration::from_millis(12));
+        }
+    };
+    let (w, h) = dimensions(p);
+    let (full_w, full_h) = dimensions(VlcPlayer::new().unwrap());
+    assert_eq!(w, 320);
+    assert_eq!(h, (full_h * w / full_w) & !1);
+    assert_eq!(db.position(id).unwrap(), None);
 }

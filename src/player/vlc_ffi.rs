@@ -104,6 +104,8 @@ bindings! {
     media_player_play(*mut Player)->c_int;
     media_player_stop(*mut Player);
     media_player_set_pause(*mut Player,c_int);
+    media_player_next_frame(*mut Player);
+    media_player_get_fps(*mut Player)->f32;
     media_player_get_state(*mut Player)->c_int;
     media_player_get_length(*mut Player)->i64;
     media_player_get_time(*mut Player)->i64;

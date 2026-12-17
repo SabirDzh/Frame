@@ -1,5 +1,5 @@
 import { Theme } from "common.slint";
-export enum PlayerAction { back, toggle, seek, skip, volume, speed, audio, subtitles, fullscreen, next, autoplay }
+export enum PlayerAction { back, toggle, seek, skip, volume, speed, audio, subtitles, fullscreen, next, previous, autoplay, pip, step }
 
 export struct PlaybackInfo {
     elapsed: string,
@@ -7,6 +7,7 @@ export struct PlaybackInfo {
     seconds: float,
     fraction: float,
     paused: bool,
+    ended: bool,
     playing: bool,
     volume: int,
     rate: int,

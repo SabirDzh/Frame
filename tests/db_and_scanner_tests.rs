@@ -559,3 +559,109 @@ fn transport_stream_boundaries_and_rescan_preserve_status() {
     );
     assert_eq!(db.position(1).unwrap(), Some(1111));
 }
+
+#[test]
+fn series_sort_numbers_cyrillic_and_added_dates_across_restarts() {
+    use local_video_library::db::Sort;
+    let temp = Temp::new();
+    let file = temp.path().join("series.sqlite");
+    let db = Db::open(&file).unwrap();
+    let titles = [
+        "Лекция 10",
+        "лекция 2",
+        "ЛЕКЦИЯ 1",
+        "Журнал",
+        "Ёлка",
+        "Лекция 11",
+        "Лекция 1234567890123456789012345",
+    ];
+    let mut ids = Vec::new();
+    for title in titles {
+        let id = db
+            .upsert_scanned_file(&format!("Курс/{title}.mkv"), 14, 7)
+            .unwrap();
+        db.save_position(id, 15).unwrap();
+        ids.push(id);
+    }
+    let raw = Connection::open(&file).unwrap();
+    raw.execute(
+        "UPDATE videos SET added_at=CASE WHEN id=?1 THEN 23 ELSE 22 END",
+        params![ids[0]],
+    )
+    .unwrap();
+    drop(raw);
+    drop(db);
+    let db = Db::open(&file).unwrap();
+    db.upsert_scanned_file("Курс/Лекция 11.mkv", 15, 23)
+        .unwrap();
+    for continuing in [false, true] {
+        let query = FeedQuery {
+            sort: Sort::Title,
+            rel_dir: Some("Курс".into()),
+            continuing,
+            ..Default::default()
+        };
+        let rows = db.query_feed(&query).unwrap();
+        let ordered = rows.iter().map(|r| r.id).collect::<Vec<_>>();
+        assert_eq!(ordered, [4, 3, 2, 1, 0, 5, 6].map(|i| ids[i]));
+        for pair in ordered.windows(2) {
+            assert_eq!(db.next_video_in_folder(pair[0]).unwrap(), Some(pair[1]));
+            assert_eq!(db.previous_video_in_folder(pair[1]).unwrap(), Some(pair[0]));
+        }
+        assert_eq!(
+            db.next_video_in_folder(*ordered.last().unwrap()).unwrap(),
+            None
+        );
+    }
+    let date = db.query_feed(&FeedQuery::default()).unwrap();
+    assert_eq!(date[0].id, ids[0]);
+    assert_eq!(date[1].id, ids[6]);
+    assert_eq!(date[2].added_at, 22);
+}
+
+#[test]
+fn older_catalog_gains_natural_order_without_losing_previews_or_history() {
+    use local_video_library::db::Sort;
+    let temp = Temp::new();
+    let file = temp.path().join("older.sqlite");
+    let db = Db::open(&file).unwrap();
+    let first = db
+        .upsert_scanned_file("Сезон 10/Часть 10.mkv", 300, 1)
+        .unwrap();
+    db.upsert_scanned_file("Сезон 2/Часть 02.mkv", 300, 1)
+        .unwrap();
+    db.save_position(first, 40).unwrap();
+    let old = db.next_pending_job().unwrap().unwrap();
+    db.finish_job(&old, 1000, "1.jpg").unwrap();
+    drop(db);
+    let c = Connection::open(&file).unwrap();
+    for sql in [
+        "DROP INDEX idx_natural_title",
+        "DROP INDEX idx_natural_dir",
+        "DROP INDEX idx_missing_key",
+        "ALTER TABLE videos DROP COLUMN title_key",
+    ] {
+        c.execute(sql, params![]).unwrap();
+    }
+    drop(c);
+    let db = Db::open(&file).unwrap();
+    let rows = db
+        .query_feed(&FeedQuery {
+            sort: Sort::Title,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(rows[0].title, "Часть 02");
+    assert_eq!(rows[1].id, first);
+    assert_eq!(rows[1].position_ms, Some(40));
+    assert_eq!(rows[1].thumb_path.as_deref(), Some("1.jpg"));
+    assert_eq!(db.child_folders("", "").unwrap()[0].name, "Сезон 2");
+    assert_eq!(
+        db.count_feed(&FeedQuery {
+            search: "02".into(),
+            ..Default::default()
+        })
+        .unwrap(),
+        1
+    );
+}

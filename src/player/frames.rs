@@ -23,8 +23,33 @@ struct Surface {
     data: Vec<Block>,
 }
 
+fn valid_size(w: u32, h: u32) -> bool {
+    w > 0 && h > 0 && w <= 8192 && h <= 8192 && u64::from(w) * u64::from(h) <= 16_777_216
+}
+
 // All callbacks run on VLC threads. No calls into Slint's window or LibVLC
 // are made from here. The original opaque points to a boxed Mailbox.
+// Ask VLC's video output to scale before copying into the UI mailbox.
+pub unsafe extern "C" fn setup_preview(
+    opaque: *mut Opaque,
+    chroma: *mut c_char,
+    width: *mut u32,
+    height: *mut u32,
+    pitches: *mut u32,
+    lines: *mut u32,
+) -> u32 {
+    unsafe {
+        let (w, h) = (*width, *height);
+        if !valid_size(w, h) {
+            return 0;
+        }
+        let edge = w.max(h).max(320);
+        *width = (w * 320 / edge).max(2) & !1;
+        *height = (h * 320 / edge).max(2) & !1;
+        setup(opaque, chroma, width, height, pitches, lines)
+    }
+}
+
 pub unsafe extern "C" fn setup(
     opaque: *mut Opaque,
     chroma: *mut c_char,
@@ -34,7 +59,7 @@ pub unsafe extern "C" fn setup(
     lines: *mut u32,
 ) -> u32 {
     let (w, h) = unsafe { (*width, *height) };
-    if w == 0 || h == 0 || w > 8192 || h > 8192 || u64::from(w) * u64::from(h) > 16_777_216 {
+    if !valid_size(w, h) {
         return 0;
     }
     let pitch = (w * 4).next_multiple_of(32);

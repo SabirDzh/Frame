@@ -37,6 +37,7 @@ export component IndexStatus inherits Rectangle {
     in property <float> progress;
     callback toggle-pause();
     callback check-volume();
+    callback rescan();
     private property <bool> warning: offline || problem != "";
 
     if root.warning: Rectangle {
@@ -62,7 +63,7 @@ export component IndexStatus inherits Rectangle {
         }
         name := Text {
             x: 27px; height: 100%; vertical-alignment: center;
-            width: min(self.preferred-width, max(0px, parent.width - count.width - 43px
+            width: min(self.preferred-width, max(0px, parent.width - count.width - 84px
                 - (root.working ? 265px : root.missing-previews ? 188px : 0px)));
             overflow: elide; text: root.source-name;
             color: Theme.fg; font-size: 14px; font-weight: 550;
@@ -71,6 +72,18 @@ export component IndexStatus inherits Rectangle {
             x: name.x + name.width + 10px;
             text: "·   " + root.total + " видео";
             color: Theme.muted; font-size: 14px;
+        }
+        Rectangle {
+            x: count.x + count.width + 8px; width: 32px; height: 32px; border-radius: 16px;
+            background: scan.has-hover ? Theme.hover : transparent;
+            accessible-role: button; accessible-label: "Обновить список видео (F5)";
+            accessible-action-default => { root.rescan(); }
+            Image { source: @image-url("icons/update.svg"); colorize: scan.has-hover ? Theme.fg : Theme.muted; width: 18px; height: 18px; }
+            scan := TouchArea { mouse-cursor: pointer; clicked => { root.rescan(); } }
+            if scan.has-hover: Rectangle {
+                y: -34px; width: 207px; height: 30px; border-radius: 10px; background: Theme.popup;
+                Text { text: "Обновить список видео (F5)"; color: Theme.fg; font-size: 13px; }
+            }
         }
         if root.working: Rectangle {
             x: parent.width - self.width; width: 265px;

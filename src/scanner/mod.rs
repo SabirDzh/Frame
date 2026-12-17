@@ -23,6 +23,7 @@ pub struct ScanStats {
     pub matched: u64,
     pub directories: u64,
     pub skipped: u64,
+    pub changed: bool,
 }
 
 pub(super) fn db_error(e: DbError) -> io::Error {
@@ -243,7 +244,7 @@ fn scan(
     if !root.is_dir() || crate::volume::inspect_volume(&root)? != original {
         return Err(io::Error::other("Library volume changed while scanning"));
     }
-    batch.publish().map_err(db_error)?;
+    stats.changed = batch.publish().map_err(db_error)?;
     Ok(stats)
 }
 

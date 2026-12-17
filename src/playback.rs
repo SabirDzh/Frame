@@ -6,7 +6,7 @@ use super::{
 };
 use local_video_library::{
     db::{Db, SavedLibraryRoot},
-    player::{self, RATES, State, Track, VlcPlayer},
+    player::{self, NORMAL_RATE, RATES, State, Track, VlcPlayer},
     scanner::worker::IndexerController,
     volume::{self, VolumeStatus},
 };
@@ -54,6 +54,7 @@ struct Item {
     received_frame: bool,
     pending_volume: bool,
     paused: bool,
+    ended: bool,
 }
 
 impl Item {
@@ -83,7 +84,14 @@ fn index(tracks: &[Track], id: i32) -> i32 {
 }
 
 fn send(ui: &Weak<AppWindow>, f: impl FnOnce(AppWindow) + Send + 'static) {
-    let _ = ui.upgrade_in_event_loop(f);
+    let _ = ui.upgrade_in_event_loop(move |w| {
+        if w.get_pip() {
+            f(w.clone_strong());
+            w.invoke_sync_mini();
+        } else {
+            f(w);
+        }
+    });
 }
 
 fn clear_picture(w: &AppWindow) {
@@ -104,9 +112,9 @@ impl Playback {
     }
 
     pub fn ticking(&self) -> bool {
-        self.current
-            .as_ref()
-            .is_some_and(|item| !item.paused || item.changed.elapsed() < Duration::from_millis(650))
+        self.current.as_ref().is_some_and(|item| {
+            !item.ended && (!item.paused || item.changed.elapsed() < Duration::from_millis(650))
+        })
     }
 
     pub fn open(
@@ -116,6 +124,7 @@ impl Playback {
         worker: Option<&IndexerController>,
         ui: &Weak<AppWindow>,
         id: i64,
+        restart: Option<i64>,
     ) -> Result<()> {
         self.visible = true;
         self.backdrop.clear_picture();
@@ -140,7 +149,7 @@ impl Playback {
                 duration: clock(video.duration_ms.unwrap_or_default()).into(),
                 elapsed: clock(0).into(),
                 volume,
-                rate: 1,
+                rate: NORMAL_RATE,
                 ..Default::default()
             });
             w.invoke_show_player();
@@ -154,8 +163,8 @@ impl Playback {
             return Err(io::Error::other("Диск отключён").into());
         };
         let source = player::resolve_video(&path, &video.rel_path)?;
-        let position = video
-            .position_ms
+        let position = restart
+            .or(video.position_ms)
             .filter(|ms| *ms > 0 && video.duration_ms.is_none_or(|d| d <= 0 || *ms < d))
             .unwrap_or_default();
         if self.engine.is_none() {
@@ -187,12 +196,16 @@ impl Playback {
             received_frame: false,
             pending_volume: self.volume.is_some(),
             paused: false,
+            ended: false,
         });
         Ok(())
     }
 
     fn save(&mut self, db: &Db) -> Result<()> {
         if let (Some(item), Some(p)) = (&mut self.current, &self.engine) {
+            if item.ended {
+                return Ok(());
+            }
             item.observe_time(p.position_ms());
             if item.received_frame && p.is_ended() {
                 db.clear_position(item.id)?;
@@ -204,25 +217,30 @@ impl Playback {
         Ok(())
     }
 
-    pub fn command(&mut self, db: &Db, op: PlayerAction, value: f32) -> Result<Option<i64>> {
+    pub fn command(&mut self, db: &Db, op: PlayerAction, value: f32) -> Result<Advance> {
         if op == PlayerAction::Autoplay {
             self.manual_next_only = value == 0.;
-            return Ok(None);
+            return Ok(Advance::Stay);
         }
         let (Some(item), Some(engine)) = (&mut self.current, &mut self.engine) else {
-            return Ok(None);
+            return Ok(Advance::Stay);
         };
         item.changed = Instant::now();
         item.last_info = None;
         match op {
-            PlayerAction::Next => {
-                let next = item.next;
+            PlayerAction::Next | PlayerAction::Previous => {
+                let next = if op == PlayerAction::Next {
+                    item.next
+                } else {
+                    db.previous_video_in_folder(item.id)?
+                };
                 self.save(db)?;
                 if next.is_some() {
                     self.current = None;
                 }
-                return Ok(next);
+                return Ok(next.map_or(Advance::Stay, |id| Advance::Play(id, None)));
             }
+            PlayerAction::Toggle if item.ended => return Ok(Advance::Play(item.id, Some(0))),
             PlayerAction::Toggle => {
                 if engine.state() == State::Playing {
                     engine.toggle_pause();
@@ -231,16 +249,32 @@ impl Playback {
                     engine.toggle_pause();
                 }
             }
-            PlayerAction::Seek | PlayerAction::Skip => {
-                let len = engine.duration_ms();
+            PlayerAction::Step if !item.paused || item.ended => {}
+            PlayerAction::Step if value > 0. => engine.next_frame(),
+            PlayerAction::Seek | PlayerAction::Skip | PlayerAction::Step => {
+                let len = if item.ended {
+                    item.length
+                } else {
+                    engine.duration_ms()
+                };
                 if len > 0 {
                     let time = if op == PlayerAction::Seek {
                         (value.clamp(0., 1.) as f64 * len as f64).round() as i64
+                    } else if op == PlayerAction::Step {
+                        let Some(interval) = engine.nominal_frame_ms() else {
+                            return Ok(Advance::Stay);
+                        };
+                        item.position.saturating_sub(interval)
                     } else {
-                        item.observe_time(engine.position_ms());
+                        if !item.ended {
+                            item.observe_time(engine.position_ms());
+                        }
                         item.position.saturating_add((value * 1000.) as i64)
                     };
                     let pos = time.clamp(0, len.saturating_sub(1));
+                    if item.ended {
+                        return Ok(Advance::Play(item.id, Some(pos)));
+                    }
                     engine.seek_ms(pos);
                     item.position = pos;
                     item.seek_started = Some(Instant::now());
@@ -272,9 +306,12 @@ impl Playback {
                     engine.set_subtitle_track(t.id);
                 }
             }
-            PlayerAction::Back | PlayerAction::Fullscreen | PlayerAction::Autoplay => {}
+            PlayerAction::Back
+            | PlayerAction::Fullscreen
+            | PlayerAction::Pip
+            | PlayerAction::Autoplay => {}
         }
-        Ok(None)
+        Ok(Advance::Stay)
     }
 
     pub fn tick(&mut self, db: &Db, ui: &Weak<AppWindow>) -> Result<Advance> {
@@ -317,9 +354,29 @@ impl Playback {
                 return Err(io::Error::other("Нет видеокадров").into());
             }
             db.clear_position(item.id)?;
-            let next = item.next.filter(|_| !self.manual_next_only);
-            self.current = None;
-            return Ok(next.map_or(Advance::Close, Advance::Play));
+            if let Some(id) = item.next.filter(|_| !self.manual_next_only) {
+                self.current = None;
+                return Ok(Advance::Play(id, None));
+            }
+            // Keep the frame and window around without polling a stopped VLC
+            // player. Replay and seek reopen the validated file on demand.
+            item.ended = true;
+            item.paused = true;
+            item.length = item.length.max(p.duration_ms()).max(item.position);
+            item.position = item.length;
+            let length = item.length;
+            send(ui, move |w| {
+                let mut info = w.get_playback();
+                info.ended = true;
+                info.playing = false;
+                info.paused = true;
+                info.fraction = 1.;
+                info.elapsed = clock(length).into();
+                info.duration = info.elapsed.clone();
+                info.seconds = length as f32 / 1000.;
+                w.set_playback(info);
+            });
+            return Ok(Advance::Stay);
         }
         let paused = state == State::Paused;
         let pausing = paused && !item.paused;
@@ -403,7 +460,7 @@ impl Playback {
         let rate = RATES
             .iter()
             .position(|v| (*v - p.rate()).abs() < 0.01)
-            .unwrap_or(1) as i32;
+            .map_or(NORMAL_RATE, |i| i as i32);
         let audio = index(&item.audio, p.audio_track());
         let subtitle = index(&item.subtitles, p.subtitle_track());
         let position = item.position;
@@ -424,6 +481,7 @@ impl Playback {
                 },
                 playing: state == State::Playing,
                 paused,
+                ended: false,
                 volume,
                 rate,
                 audio,
@@ -472,7 +530,7 @@ impl Playback {
         let result = self.stop(db, worker);
         send(ui, |w| {
             if w.window().is_fullscreen() {
-                w.window().set_fullscreen(false);
+                w.invoke_control(PlayerAction::Fullscreen, 0.);
             }
             w.on_preview(|_| Image::default());
             w.set_chapters(Default::default());
@@ -484,6 +542,57 @@ impl Playback {
 }
 pub enum Advance {
     Stay,
-    Play(i64),
+    Play(i64, Option<i64>),
     Close,
+}
+
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod common;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, thread};
+
+    #[test]
+    fn end_holds_last_picture_replays_and_clears_history() {
+        let temp = common::Temp::new();
+        let dir = temp.path().join("Видео");
+        fs::create_dir(&dir).unwrap();
+        fs::write(
+            dir.join("1.mp4"),
+            include_bytes!("../tests/fixtures/tones.mp4"),
+        )
+        .unwrap();
+        let db = Db::open(&temp.path().join("test.db")).unwrap();
+        let root = volume::save_root(&dir).unwrap();
+        let id = db.upsert_scanned_file("1.mp4", 8, 0).unwrap();
+        db.save_position(id, 6250).unwrap();
+        let ui = Weak::<AppWindow>::default();
+        let mut playback = Playback {
+            volume: Some(0),
+            ..Default::default()
+        };
+        playback
+            .open(&db, Some(&root), None, &ui, id, None)
+            .unwrap();
+        let start = Instant::now();
+        while playback.ticking() {
+            assert!(start.elapsed() < Duration::from_secs(12));
+            assert!(matches!(playback.tick(&db, &ui).unwrap(), Advance::Stay));
+            thread::sleep(Duration::from_millis(12));
+        }
+        let item = playback.current.as_ref().unwrap();
+        assert!(playback.visible() && item.ended && item.received_frame);
+        assert_eq!(db.position(id).unwrap(), None);
+        assert!(
+            matches!(playback.command(&db,PlayerAction::Toggle,0.).unwrap(),Advance::Play(video,Some(0)) if video==id)
+        );
+        assert!(
+            matches!(playback.command(&db,PlayerAction::Seek,0.5).unwrap(),Advance::Play(video,Some(pos)) if video==id && (3800..=4200).contains(&pos))
+        );
+        playback.close(&db, None, &ui).unwrap();
+        assert_eq!(db.position(id).unwrap(), None);
+    }
 }

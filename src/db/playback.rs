@@ -33,13 +33,24 @@ impl Db {
     /// The order is identical to Sort::Title, including the tie-break for
     /// duplicate titles and two files that only differ by their extension.
     pub fn next_video_in_folder(&self, video_id: i64) -> Result<Option<i64>> {
+        self.neighbor(video_id, false)
+    }
+    pub fn previous_video_in_folder(&self, video_id: i64) -> Result<Option<i64>> {
+        self.neighbor(video_id, true)
+    }
+    fn neighbor(&self, video_id: i64, previous: bool) -> Result<Option<i64>> {
+        let sql = if previous {
+            "SELECT n.id FROM videos v JOIN videos n ON n.rel_dir=v.rel_dir
+             WHERE v.id=?1 AND v.listed=1 AND n.listed=1 AND (n.title_key,n.id)<(v.title_key,v.id)
+             ORDER BY n.title_key DESC,n.id DESC LIMIT 1"
+        } else {
+            "SELECT n.id FROM videos v JOIN videos n ON n.rel_dir=v.rel_dir
+             WHERE v.id=?1 AND v.listed=1 AND n.listed=1 AND (n.title_key,n.id)>(v.title_key,v.id)
+             ORDER BY n.title_key,n.id LIMIT 1"
+        };
         Ok(self
             .conn
-            .prepare_cached(
-                "SELECT n.id FROM videos v JOIN videos n ON n.rel_dir=v.rel_dir
-             WHERE v.id=?1 AND v.listed=1 AND n.listed=1 AND (n.title_fold,n.id)>(v.title_fold,v.id)
-             ORDER BY n.title_fold,n.id LIMIT 1",
-            )?
+            .prepare_cached(sql)?
             .query_row(params![video_id], |row| row.get(0))
             .optional()?)
     }

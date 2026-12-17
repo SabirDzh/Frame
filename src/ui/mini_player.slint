@@ -1,0 +1,248 @@
+import { PlayerAction, PlaybackInfo } from "player_controls.slint";
+import { PlayerKeys } from "player_keys.slint";
+
+component Tool inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <bool> corner;
+    in property <bool> usable: true;
+    in property <bool> selected;
+    in property <int> skip;
+    callback activate();
+    accessible-role: button; accessible-label: label;
+    accessible-action-default => { if root.usable { root.activate(); } }
+    height: corner ? 32px : 38px; width: self.height;
+    border-radius: corner ? 9px : 19px;
+    background: corner ? (hit.has-hover ? white : #ffffffb0) :
+        hit.pressed ? #ffffff38 : hit.has-hover && usable ? #ffffff20 : transparent;
+    opacity: !usable ? 0.46 : hit.pressed ? 0.8 : 1;
+    animate background { duration: 100ms; }
+    Image {
+        source: root.icon; width: root.corner ? 22px : root.skip == 0 ? 20px : 19px; height: self.width;
+        colorize: root.corner ? #101010 : root.selected ? #c1a8ff : hit.has-hover ? white : #ededee;
+    }
+    if root.skip != 0: Text {
+        x: (parent.width - self.width) / 2 + root.skip * (-1px);
+        y: 14.5px; text: "5"; color: white; font-size: 9px; font-weight: 650;
+    }
+    hit := TouchArea { mouse-cursor: root.usable ? pointer : default; clicked => { if root.usable { root.activate(); } } }
+}
+
+component Rail inherits TouchArea {
+    in property <float> fraction;
+    in property <bool> scrub;
+    in property <bool> live;
+    in property <color> ink: #ededed;
+    in property <string> label;
+    callback update(float);
+    accessible-role: slider; accessible-label: label;
+    accessible-value: self.fraction * 100;
+    mouse-cursor: MouseCursor.pointer;
+    height: 22px;
+    out property <float> pointer: clamp((self.mouse-x - 6px) / max(1px, self.width - 12px),0,1);
+    pointer-event(e) => {
+        if e.button == PointerEventButton.left && (e.kind == PointerEventKind.up || (root.live && e.kind == PointerEventKind.down)) {
+            root.update(root.pointer);
+        }
+    }
+    moved => { if self.pressed && root.live { root.update(root.pointer); } }
+    Rectangle {
+        width: parent.width - 12px;
+        height: root.scrub || root.ink != #ededed ? 4px : 2px;
+        border-radius: 2px; background: #ffffff55;
+        Rectangle {
+            x: 0px; width: parent.width * (root.pressed ? root.pointer : clamp(root.fraction,0,1));
+            background: root.ink; border-radius: 2px;
+            Rectangle {
+                x: parent.width - self.width / 2; width: root.scrub ? 14px : root.has-hover || root.ink != #ededed ? 12px : 9px;
+                height: self.width; border-radius: self.width / 2;
+                background: root.scrub ? #919191dd : white;
+                border-width: root.scrub ? 2.5px : 0px; border-color: white;
+            }
+        }
+    }
+}
+
+component SpeedMenu inherits Rectangle {
+    in property <int> rate;
+    callback choose(int);
+    private property <[string]> names: ["0,5×","0,75×","1,0×","1,25×","1,5×","1,75×","2,0×"];
+    width: 306px; height: 110px; background: #292831; border-radius: 16px;
+    TouchArea {}
+    Text { x: 13px; y: 11px; height: 21px; text: "Скорость воспроизведения"; font-size: 15px; font-weight: 650; color: white; }
+    Text { x: parent.width - 66px; width: 53px; y: 11px; height: 21px;
+        text: root.rate == 2 ? "1×" : root.names[root.rate]; font-size: 15px; font-weight: 650;
+        color: #bca3ff; horizontal-alignment: right;
+    }
+    Rail {
+        x: 11px; y: 40px; width: parent.width - 22px; ink: #bda2ff;
+        fraction: root.rate / 6; label: "Скорость воспроизведения";
+        update(f) => { root.choose(round(f * 6)); }
+    }
+    for value[i] in [1,2,3,4,6]: Rectangle {
+        x: 12px + 57px * i; y: 73px; width: 54px; height: 25px; border-radius: 13px;
+        background: value == root.rate ? #bda2ff : hit.has-hover ? #717077 : #515056;
+        accessible-role: button; accessible-label: root.names[value];
+        accessible-action-default => { root.choose(value); }
+        Text { text: root.names[value]; font-size: 13px; color: value == root.rate ? #1e1a2b : white; font-weight: 550; }
+        hit := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.choose(value); } }
+    }
+    Path {
+        x: parent.width - 115px; y: parent.height - 1px; width: 20px; height: 10px;
+        fill: #292831; commands: "M0 0 L20 0 L10 10 Z";
+    }
+}
+
+export component MiniWindow inherits Window {
+    title: "Frame";
+    icon: @image-url("icons/mark.svg");
+    no-frame: true; always-on-top: true; resize-border-width: 5px;
+    preferred-width: 640px; preferred-height: 360px;
+    min-width: 410px; min-height: 232px;
+    background: transparent;
+    in property <image> frame;
+    in property <image> backdrop;
+    private property <bool> margins: frame.height > 0 && abs(self.width - self.height * frame.width / max(frame.height,1)) > 0.1px;
+    callback margins-changed(bool);
+    changed margins => { self.margins-changed(self.margins); }
+    in property <PlaybackInfo> info;
+    in property <string> error;
+    in property <int> audio-count;
+    in property <int> sub-count;
+    callback control(PlayerAction,float);
+    private property <bool> popup;
+    private property <bool> awake: true;
+    private property <bool> showing: awake || !info.playing || popup || bottom.has-hover || top.has-hover;
+    private property <int> saved: 75;
+    private property <bool> wide: self.width >= 610px;
+    forward-focus: keys;
+    public function activate() { self.popup = false; keys.focus(); self.wake(); }
+    public function deactivate() { self.popup = false; idle.stop(); }
+    function wake() { self.awake = true; idle.start(); idle.restart(); }
+    function run(op:PlayerAction,v:float) {
+        self.wake();
+        if op != PlayerAction.speed { self.popup = false; }
+        self.control(op,v);
+    }
+    function mute() {
+        if self.info.volume > 0 { self.saved = self.info.volume; self.run(PlayerAction.volume,0); }
+        else { self.run(PlayerAction.volume,self.saved); }
+    }
+    function subtitles() {
+        if self.sub-count > 1 { self.run(PlayerAction.subtitles,self.info.subtitle > 0 ? 0 : 1); }
+    }
+    idle := Timer {
+        running: false; interval: 2200ms;
+        triggered => { self.stop(); root.awake = false; }
+    }
+    keys := PlayerKeys {
+        info: root.info; audio-count: root.audio-count; sub-count: root.sub-count;
+        command(op,v) => { root.run(op,v); }
+        escape => { if root.popup { root.popup = false; } else { root.run(PlayerAction.pip,0); } }
+        captions => { root.subtitles(); }
+        mute => { root.mute(); }
+        zoom => { root.run(PlayerAction.pip,0); }
+    }
+    canvas := Rectangle {
+        border-radius: 14px; clip: true; background: #080808;
+        if root.margins: Image { width: 100%; height: 100%; source: root.backdrop; image-fit: fill; }
+        if root.frame.width > 0: Image {
+            source: root.frame; width: parent.width; height: parent.height; image-fit: contain;
+        }
+        if root.frame.width == 0: Text {
+            text: root.error == "" ? "Открываем видео…" : root.error; width: parent.width - 56px;
+            font-size: 14px; color: white; wrap: word-wrap; horizontal-alignment: center;
+        }
+        WindowMoveArea {
+            TouchArea {
+                pointer-event(e) => { if e.kind == PointerEventKind.move { root.wake(); } }
+                clicked => { root.wake(); if root.popup { root.popup = false; } else { root.run(PlayerAction.toggle,0); } }
+            }
+        }
+        Rectangle {
+            opacity: root.showing ? 1 : 0; visible: self.opacity > 0;
+            animate opacity { duration: 140ms; }
+            top := TouchArea {
+                y: 0px; height: 56px;
+                Tool {
+                    x: 14px; corner: true; icon: @image-url("icons/clear.svg"); label: "Закрыть видео";
+                    activate => { root.run(PlayerAction.back,0); }
+                }
+                WindowMoveArea { x: 50px; width: parent.width - 100px; }
+                Tool {
+                    x: parent.width - self.width - 14px; corner: true;
+                    icon: @image-url("icons/restore.svg"); label: "Вернуть в Frame (I)";
+                    activate => { root.run(PlayerAction.pip,0); }
+                }
+            }
+            bottom := TouchArea {
+                y: parent.height - self.height; height: 82px;
+                Rectangle {
+                    y: -50px; height: parent.height + 50px;
+                    background: @linear-gradient(180deg,#00000000,#00000099 65%,#000000d0);
+                }
+                seek := Rail {
+                    x: 16px; width: parent.width - 32px; y: 7px;
+                    fraction: root.info.fraction; scrub: true; label: "Перемотка";
+                    update(f) => { root.run(PlayerAction.seek,f); }
+                }
+                Rectangle {
+                    y: 29px; height: 38px;
+                    Text {
+                        x: 22px; width: transport.x - 24px;
+                        text: root.info.elapsed + (root.width < 500px && root.info.seconds >= 3600 ? "" : " / " + root.info.duration);
+                        font-size: root.wide ? 14px : 12px; color: white; font-weight: 550; overflow: elide;
+                    }
+                    transport := Rectangle {
+                        width: 116px;
+                        x: (parent.width - self.width) / 2 - (root.width < 480px ? 20px : 0px);
+                        Tool {
+                            x: 0px; skip: -1; icon: @image-url("icons/rewind5.svg"); label: "Назад на 5 секунд";
+                            activate => { root.run(PlayerAction.skip,-5); }
+                        }
+                        Tool {
+                            x: 39px;
+                            icon: root.info.ended ? @image-url("icons/replay.svg") : root.info.paused ? @image-url("icons/resume.svg") : @image-url("icons/hold.svg");
+                            label: root.info.ended ? "Повторить" : root.info.paused ? "Продолжить" : "Пауза";
+                            activate => { root.run(PlayerAction.toggle,0); }
+                        }
+                        Tool {
+                            x: 78px; skip: 1; icon: @image-url("icons/forward5.svg"); label: "Вперёд на 5 секунд";
+                            activate => { root.run(PlayerAction.skip,5); }
+                        }
+                    }
+                    Tool {
+                        x: parent.width - (root.wide ? 242px : 166px); label: "Звук (M)";
+                        icon: root.info.volume == 0 ? @image-url("icons/muted.svg") : root.info.volume < 50 ? @image-url("icons/volume-low.svg") : @image-url("icons/volume.svg");
+                        activate => { root.mute(); }
+                    }
+                    if root.wide: Rail {
+                        x: parent.width - 204px; width: 76px; label: "Громкость";
+                        live: true; fraction: root.info.volume / 100;
+                        update(f) => { root.run(PlayerAction.volume,round(f*100)); }
+                    }
+                    Tool {
+                        x: parent.width - 128px; selected: root.popup || root.info.rate != 2;
+                        label: "Скорость воспроизведения"; icon: @image-url("icons/speed.svg");
+                        activate => { root.popup = !root.popup; root.wake(); }
+                    }
+                    Tool {
+                        x: parent.width - 90px; label: "Субтитры (C)"; usable: root.sub-count > 1;
+                        selected: root.info.subtitle > 0; icon: @image-url("icons/captions.svg");
+                        activate => { root.subtitles(); }
+                    }
+                    Tool {
+                        x: parent.width - 52px; label: "Полный экран (F)"; icon: @image-url("icons/expand.svg");
+                        activate => { root.run(PlayerAction.fullscreen,0); }
+                    }
+                }
+            }
+            if root.popup: SpeedMenu {
+                x: parent.width - self.width - 4px; y: parent.height - 87px - self.height;
+                rate: root.info.rate;
+                choose(i) => { root.run(PlayerAction.speed,i); }
+            }
+        }
+    }
+    Rectangle { border-width: 1px; border-color: #ffffff30; border-radius: 14px; }
+}

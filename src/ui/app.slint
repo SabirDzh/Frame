@@ -1,3 +1,5 @@
+import { MiniWindow } from "mini_player.slint";
+export { MiniWindow }
 import { IndexStatus, ScanCenter } from "index_status.slint";
 import { Theme, Sections, IconAction } from "common.slint";
 import { WindowControls } from "window_controls.slint";
@@ -74,9 +76,17 @@ export component AppWindow inherits Window {
     callback browse(int);
     callback toggle-pause();
     callback check-volume();
+    callback rescan();
+    callback hover-video(string);
+    in property <string> hover-id;
+    in property <image> hover-image;
+    in property <float> hover-progress;
     callback play(string);
     callback control(PlayerAction,float);
     callback backdrop-needed(bool);
+    in property <bool> mini-margins;
+    private property <bool> margins: pip ? mini-margins : player.needs-backdrop;
+    changed margins => { root.backdrop-needed(root.margins); }
     in property <PlaybackInfo> playback;
     in property <string> player-title;
     in property <string> player-error;
@@ -89,7 +99,12 @@ export component AppWindow inherits Window {
     in property <[string]> audio-tracks;
     in property <[string]> subtitle-tracks;
     in-out property <bool> in-player;
-    public function show-player() { root.in-player = true; player.activate(); }
+    in-out property <bool> pip;
+    private property <bool> watching: in-player && !pip;
+    callback sync-mini();
+    public function detach() { player.deactivate(); root.pip = true; surface.focus(); }
+    public function attach() { root.pip = false; if root.in-player { player.activate(); } }
+    public function show-player() { root.in-player = true; if !root.pip { player.activate(); } }
     public function hide-player() { player.deactivate(); root.in-player = false; surface.focus(); }
     search-delay := Timer {
         running: false;
@@ -127,6 +142,30 @@ export component AppWindow inherits Window {
         surface.focus();
     }
 
+    forward-focus: surface;
+    function library-key(event:KeyEvent) -> bool {
+        if self.watching || self.choosing || self.updates-open || event.repeat { return false; }
+        if event.text == Key.F5 || ((event.modifiers.control || event.modifiers.meta) && (event.text == "r" || event.text == "R" || event.text == "к" || event.text == "К")) {
+            if self.ready { self.rescan(); }
+            return true;
+        }
+        if event.modifiers.control || event.modifiers.meta {
+            if self.ready && (event.text == Key.Tab || event.text == Key.Backtab) {
+                self.switch-to(mod(self.section + (event.modifiers.shift || event.text == Key.Backtab ? 2 : 1),3));
+                return true;
+            }
+            if event.text == "o" || event.text == "O" || event.text == "щ" || event.text == "Щ" { self.open-picker(); return true; }
+            if self.ready {
+                if event.text == "f" || event.text == "F" || event.text == "а" || event.text == "А" {
+                    input.focus(); input.select-all(); return true;
+                }
+                if event.text == "1" || event.text == "2" || event.text == "3" {
+                    self.switch-to(round(event.text.to-float()) - 1); return true;
+                }
+            }
+        }
+        return false;
+    }
     surface := FocusScope {
         key-pressed(event) => {
             if event.text == Key.Escape {
@@ -135,11 +174,13 @@ export component AppWindow inherits Window {
                 root.sorting = false;
                 return accept;
             }
-            if (event.modifiers.control || event.modifiers.meta) && (event.text == "f" || event.text == "F")
-                && root.ready && !root.choosing && !root.in-player && !root.updates-open {
-                input.focus();
-                input.select-all();
-                return accept;
+            if root.library-key(event) { return accept; }
+            if event.text == "/" && root.ready && !root.choosing && !root.updates-open && !root.watching {
+                input.focus(); input.select-all(); return accept;
+            }
+            if event.text == Key.Backspace && root.ready && root.nested && root.crumbs.length > 1 {
+                root.directory = root.crumbs[root.crumbs.length - 2].path;
+                root.refresh(); return accept;
             }
             return reject;
         }
@@ -182,7 +223,7 @@ export component AppWindow inherits Window {
                 }
                 single-line: true; color: Theme.fg; font-size: 15px;
                 vertical-alignment: center;
-                enabled: root.ready && !root.choosing && !root.in-player && !root.updates-open;
+                enabled: root.ready && !root.choosing && !root.watching && !root.updates-open;
                 selection-background-color: Theme.focus;
                 selection-foreground-color: #ffffff;
                 edited => {
@@ -194,6 +235,7 @@ export component AppWindow inherits Window {
                     surface.focus();
                 }
                 key-pressed(e) => {
+                    if root.library-key(e) { return accept; }
                     if e.text == Key.Escape {
                         root.search = "";
                         root.refresh();
@@ -253,9 +295,10 @@ export component AppWindow inherits Window {
         offline: root.offline; problem: root.problem; status: root.status;
         missing-previews: root.missing-previews;
         working: root.working; paused: root.paused; progress: root.progress;
-        active: !root.in-player && !root.choosing && !root.minimized;
+        active: !root.watching && !root.choosing && !root.minimized;
         toggle-pause => { root.toggle-pause(); }
         check-volume => { root.check-volume(); }
+        rescan => { root.rescan(); }
     }
     if root.ready && root.nested: Breadcrumbs {
         x: root.margin; y: root.tab-top + 99px; width: root.body-width; height: 55px;
@@ -263,15 +306,19 @@ export component AppWindow inherits Window {
         navigate(path) => { root.directory = path; root.refresh(); }
     }
     grid := Feed {
-        visible: root.ready && !root.in-player;
+        visible: root.ready && !root.watching;
         x: root.margin; width: root.body-width;
         y: root.tab-top + (root.nested ? 160px : 112px);
         height: parent.height - self.y;
         cards: root.cards; folders: root.folders;
+        preview-enabled: self.visible && !root.offline && !root.choosing && !root.updates-open && !root.sorting && !root.minimized && !root.in-player;
+        hover-id: root.hover-id; hover-image: root.hover-image; hover-progress: root.hover-progress;
+        hover-video(key) => { root.hover-video(key); }
         continuing: root.section == 2;
         play(key) => {
             if root.ready && !root.offline {
                 if search-delay.running { root.refresh(); }
+                if root.pip { root.control(PlayerAction.back,0); }
                 root.play(key);
             } else { root.check-volume(); }
         }
@@ -280,7 +327,7 @@ export component AppWindow inherits Window {
             root.refresh();
         }
     }
-    if root.loading && root.has-source && !root.in-player && !root.warning: ScanCenter {
+    if root.loading && root.has-source && !root.watching && !root.warning: ScanCenter {
         found: root.found; paused: root.paused;
         active: root.working && !root.choosing && !root.minimized;
         toggle-pause => { root.toggle-pause(); }
@@ -325,7 +372,7 @@ export component AppWindow inherits Window {
         }
     }
 
-    if !root.in-player && (!root.loading || root.warning || root.paused): Rectangle {
+    if !root.watching && (!root.loading || root.warning || root.paused): Rectangle {
         x: root.margin; y: root.header-y; width: root.body-width; height: 42px;
         Image {
             x: -5px; width: 50px; height: 50px;
@@ -390,11 +437,10 @@ export component AppWindow inherits Window {
         cancel => { root.choosing = false; }
     }
     player := PlayerView {
-        visible: root.in-player;
+        visible: root.watching;
         title-inset: root.title-height;
         info: root.playback; video-title: root.player-title;
         frame: root.player-frame; backdrop: root.player-backdrop; has-frame: root.has-frame;
-        changed needs-backdrop => { root.backdrop-needed(self.needs-backdrop); }
         has-next: root.has-next; full: root.full-screen;
         chapters: root.chapters;
         preview(f) => { return root.preview(f); }
@@ -404,7 +450,7 @@ export component AppWindow inherits Window {
     }
     if root.windows-controls && !root.full-screen: WindowControls {
         y: 0px; height: root.title-height;
-        over-video: root.in-player;
+        over-video: root.watching;
         zoomed: root.maximized;
         minimize => { root.minimized = true; }
         zoom => { root.maximized = !root.maximized; }

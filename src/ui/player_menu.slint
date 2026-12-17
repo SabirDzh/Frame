@@ -45,7 +45,7 @@ export component PlayerMenu inherits Rectangle {
     in property <[Cue]> chapters;
     in property <length> available-height;
     callback action(PlayerAction, float);
-    private property <[string]> rates: ["0,5×","Обычная","1,25×","1,5×","2×"];
+    private property <[string]> rates: ["0,5×","0,75×","Обычная","1,25×","1,5×","1,75×","2×"];
     private property <[string]> choices: page == Page.speed ? rates : page == Page.audio ? audio-tracks : subtitle-tracks;
     private property <int> selected: page == Page.speed ? info.rate : page == Page.audio ? info.audio :
         page == Page.chapters ? info.chapter : info.subtitle;

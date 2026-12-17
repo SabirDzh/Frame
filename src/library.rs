@@ -23,13 +23,10 @@ enum Preparation {
 }
 
 impl Preparation {
-    // A committed snapshot remains usable offline or during a saved pause.
-    fn show_cache(connected: bool, paused: bool, committed: bool, counts: QueueCounts) -> bool {
-        if connected {
-            paused && committed
-        } else {
-            committed || counts.pending == 0
-        }
+    // Do not expose a partial first import. A committed list is always
+    // usable, including during a manual pause or after a remount.
+    fn show_cache(connected: bool, committed: bool, counts: QueueCounts) -> bool {
+        committed || (!connected && counts.pending == 0)
     }
 }
 
@@ -164,7 +161,6 @@ impl Library {
         }
         if Preparation::show_cache(
             self.worker.is_some(),
-            self.db.user_paused()?,
             self.db.snapshot_ready()?,
             self.counts,
         ) {
@@ -198,25 +194,31 @@ impl Library {
         let total = self.counts.pending + self.counts.done + self.counts.failed;
         let phase = state.as_ref().map_or(Phase::Idle, |s| s.phase);
         let paused = state.as_ref().is_some_and(|s| s.user_paused);
-        let working = matches!(phase, Phase::Scanning | Phase::Indexing | Phase::Paused) || paused;
-        let scanning = working && self.preparation == Preparation::Scanning;
         let completed = self.counts.done
             + self.counts.failed
             + state
                 .as_ref()
                 .map_or(0, |s| (s.generated + s.failed) as i64);
+        // A playback lock also pauses an idle worker. That is not new work,
+        // and must not flash the indexer's controls on every card hover.
+        let working = matches!(phase, Phase::Scanning | Phase::Indexing)
+            || paused
+            || (phase == Phase::Paused && completed < total);
+        let scanning = working && self.preparation == Preparation::Scanning;
         let failures = self.counts.failed + state.as_ref().map_or(0, |s| s.failed as i64);
         let progress = if total > 0 {
             (completed as f32 / total as f32).clamp(0., 1.)
         } else {
             0.
         };
-        let text = if state.as_ref().is_some_and(|s| s.player_active) {
+        let text = if working && state.as_ref().is_some_and(|s| s.player_active) {
             "Индексация приостановлена".into()
         } else if scanning {
             String::new()
         } else if paused {
             format!("Пауза  ·  {completed} из {total}")
+        } else if phase == Phase::Scanning {
+            "Обновление списка…".into()
         } else if working {
             format!("Превью  ·  {completed} из {total}")
         } else if failures > 0 {
@@ -360,17 +362,22 @@ impl Library {
             Request::Index(session, event) if session == self.session => {
                 match event {
                     IndexEvent::Progress(found) => {
-                        self.send(move |w| w.set_found(found.min(i32::MAX as u64) as i32));
+                        if self.preparation == Preparation::Scanning {
+                            self.send(move |w| w.set_found(found.min(i32::MAX as u64) as i32));
+                        }
                         return Ok(());
                     }
-                    IndexEvent::Scanned(counts) => {
+                    IndexEvent::Scanned(counts, changed) => {
                         if let Some(worker) = &self.worker {
                             let found = worker.state().scanned.min(i32::MAX as u64) as i32;
                             self.send(move |w| w.set_found(found));
                         }
                         self.counts = counts;
+                        let first = self.preparation != Preparation::Ready;
                         self.preparation = Preparation::Ready;
-                        self.load_view(true)?;
+                        if first || changed {
+                            self.load_view(first)?;
+                        }
                     }
                     IndexEvent::Card(id) if self.preparation == Preparation::Ready => {
                         self.send(move |w| Cards::with(&w, |m| m.refresh(id)));
@@ -392,6 +399,15 @@ impl Library {
                     } else {
                         worker.pause_user()
                     }
+                    self.status();
+                }
+            }
+            Request::Rescan => {
+                self.check()?;
+                if let Some(worker) = &self.worker
+                    && worker.state().phase != Phase::Scanning
+                {
+                    worker.request_scan();
                     self.status();
                 }
             }
@@ -424,16 +440,14 @@ impl Library {
             Some(Request::Play(id))
                 if !playback.visible() && self.preparation == Preparation::Ready =>
             {
-                Advance::Play(id)
+                Advance::Play(id, None)
             }
             Some(Request::Control(PlayerAction::Back, _)) => Advance::Close,
             Some(Request::Backdrop(needed)) => {
                 playback.set_backdrop_needed(needed, &self.ui);
                 Advance::Stay
             }
-            Some(Request::Control(op, value)) => playback
-                .command(&self.db, op, value)?
-                .map_or(Advance::Stay, Advance::Play),
+            Some(Request::Control(op, value)) => playback.command(&self.db, op, value)?,
             Some(Request::Check) if playback.visible() => {
                 if self.mount != self.root.as_ref().map(volume::resolve_root_path) {
                     self.leave_player(playback)?;
@@ -441,9 +455,9 @@ impl Library {
                 }
                 Advance::Stay
             }
-            Some(Request::Browse(_) | Request::Toggle | Request::Filter(_))
-                if playback.visible() =>
-            {
+            Some(Request::Browse(-3)) if playback.visible() => {
+                self.leave_player(playback)?;
+                self.handle(Request::Browse(-3))?;
                 Advance::Stay
             }
             Some(other) => {
@@ -457,12 +471,13 @@ impl Library {
             other => other,
         };
         match advance {
-            Advance::Play(id) => playback.open(
+            Advance::Play(id, restart) => playback.open(
                 &self.db,
                 self.root.as_ref(),
                 self.worker.as_ref(),
                 &self.ui,
                 id,
+                restart,
             )?,
             Advance::Close => self.leave_player(playback)?,
             Advance::Stay => {}
@@ -470,15 +485,30 @@ impl Library {
         Ok(())
     }
 
+    fn stop_hover(&self, hover: &mut Option<super::hover::Hover>) {
+        if hover.take().is_some() {
+            if let Some(w) = &self.worker {
+                w.set_player_active(false);
+            }
+            self.send(|w| {
+                w.set_hover_id(Default::default());
+                w.set_hover_progress(0.);
+                w.set_hover_image(Image::default());
+            });
+        }
+    }
+
     pub fn run(mut self, rx: Receiver<Request>) {
         use std::{sync::mpsc::RecvTimeoutError, time::Duration};
         let mut playback = super::playback::Playback::default();
+        let mut hover = None;
         if self.start().is_err() {
             self.error();
         }
         loop {
-            let msg = if playback.ticking() {
-                match rx.recv_timeout(Duration::from_millis(12)) {
+            let msg = if playback.ticking() || hover.is_some() {
+                match rx.recv_timeout(Duration::from_millis(if hover.is_some() { 64 } else { 12 }))
+                {
                     Ok(msg) => Some(msg),
                     Err(RecvTimeoutError::Timeout) => None,
                     Err(RecvTimeoutError::Disconnected) => break,
@@ -488,6 +518,45 @@ impl Library {
             } else {
                 break;
             };
+            // Stop the small player before changing roots, starting playback,
+            // or handing the disk back to the background indexer.
+            if matches!(
+                msg,
+                Some(
+                    Request::Hover(_)
+                        | Request::Play(_)
+                        | Request::Quit
+                        | Request::Check
+                        | Request::Rescan
+                        | Request::Browse(_)
+                        | Request::Filter(_)
+                        | Request::Toggle
+                        | Request::Index(_, IndexEvent::Scanned(_, true))
+                )
+            ) || hover
+                .as_mut()
+                .is_some_and(|h: &mut super::hover::Hover| !h.tick(&self.ui))
+            {
+                self.stop_hover(&mut hover);
+            }
+            if let Some(Request::Hover(key)) = msg {
+                if let (Some(id), Some(root)) = (key, self.root.as_ref())
+                    && !playback.visible()
+                    && self.preparation == Preparation::Ready
+                    && self
+                        .worker
+                        .as_ref()
+                        .is_none_or(|w| w.pause_for_playback(Duration::from_secs(2)))
+                {
+                    hover = super::hover::Hover::open(&self.db, root, id).ok();
+                    if hover.is_none()
+                        && let Some(w) = &self.worker
+                    {
+                        w.set_player_active(false);
+                    }
+                }
+                continue;
+            }
             if matches!(msg, Some(Request::Quit)) {
                 break;
             }
@@ -523,11 +592,9 @@ mod tests {
             pending: 11000,
             ..Default::default()
         };
-        assert!(!Preparation::show_cache(true, false, false, counts));
-        assert!(!Preparation::show_cache(true, true, false, counts));
-        assert!(!Preparation::show_cache(false, false, false, counts));
-        assert!(Preparation::show_cache(false, false, true, counts));
-        assert!(Preparation::show_cache(true, true, true, counts));
-        assert!(!Preparation::show_cache(true, false, true, counts));
+        assert!(!Preparation::show_cache(true, false, counts));
+        assert!(!Preparation::show_cache(false, false, counts));
+        assert!(Preparation::show_cache(false, true, counts));
+        assert!(Preparation::show_cache(true, true, counts));
     }
 }

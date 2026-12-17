@@ -1,0 +1,64 @@
+import { PlayerAction, PlaybackInfo } from "player_controls.slint";
+
+// The same shortcuts are available on the large and floating surfaces.
+// Accept the matching Russian key positions without changing text input.
+export component PlayerKeys inherits FocusScope {
+    in property <PlaybackInfo> info;
+    in property <int> audio-count;
+    in property <int> sub-count;
+    callback command(PlayerAction,float);
+    callback escape();
+    callback mute();
+    callback captions();
+    callback zoom();
+    key-pressed(e) => {
+        if e.text == Key.Escape {
+            if !e.repeat { root.escape(); }
+        } else if e.text == Key.F11 || (e.modifiers.alt && e.text == Key.Return)
+            || ((e.text == "f" || e.text == "F" || e.text == "а" || e.text == "А") &&
+                ((!e.modifiers.meta && !e.modifiers.control && !e.modifiers.alt) || (e.modifiers.meta && e.modifiers.control))) {
+            if !e.repeat { root.command(PlayerAction.fullscreen,0); }
+        } else if e.text == Key.Backspace || (e.text == Key.LeftArrow && e.modifiers.alt)
+            || ((e.modifiers.control || e.modifiers.meta) && (e.text == "[" || e.text == "х" || e.text == "w" || e.text == "W" || e.text == "ц" || e.text == "Ц")) {
+            if !e.repeat { root.command(PlayerAction.back,0); }
+        } else if e.text == Key.LeftArrow || e.text == Key.RightArrow {
+            root.command(PlayerAction.skip, (e.text == Key.LeftArrow ? -1 : 1) *
+                (e.modifiers.control || e.modifiers.meta ? 60 : e.modifiers.shift ? 10 : 5));
+        } else if e.text == Key.UpArrow || e.text == Key.DownArrow {
+            root.command(PlayerAction.volume,clamp(root.info.volume + (e.text == Key.UpArrow ? 5 : -5),0,100));
+        } else if e.modifiers.alt || e.modifiers.meta || e.modifiers.control {
+            return reject;
+        } else if e.text == "j" || e.text == "J" || e.text == "о" || e.text == "О" {
+            root.command(PlayerAction.skip,-10);
+        } else if e.text == "l" || e.text == "L" || e.text == "д" || e.text == "Д" {
+            root.command(PlayerAction.skip,10);
+        } else if e.text == ">" || e.text == "+" || e.text == "=" || e.text == "Ю" || (e.text == "." && e.modifiers.shift) {
+            root.command(PlayerAction.speed,min(root.info.rate+1,6));
+        } else if e.text == "<" || e.text == "-" || e.text == "Б" || (e.text == "," && e.modifiers.shift) {
+            root.command(PlayerAction.speed,max(root.info.rate - 1,0));
+        } else if e.text == "." || e.text == "ю" || e.text == "," || e.text == "б" {
+            if root.info.paused { root.command(PlayerAction.step,e.text == "." || e.text == "ю" ? 1 : -1); }
+        } else if e.repeat { return reject; }
+        else if e.text == " " || e.text == "k" || e.text == "K" || e.text == "л" || e.text == "Л" {
+            root.command(PlayerAction.toggle,0);
+        } else if e.text == "m" || e.text == "M" || e.text == "ь" || e.text == "Ь" { root.mute(); }
+        else if e.text == "c" || e.text == "C" || e.text == "с" || e.text == "С" { root.captions(); }
+        else if e.text == "i" || e.text == "I" || e.text == "ш" || e.text == "Ш" { root.command(PlayerAction.pip,0); }
+        else if e.text == "t" || e.text == "T" || e.text == "е" || e.text == "Е" { root.zoom(); }
+        else if e.text == Key.PageDown || (e.modifiers.shift && (e.text == "N" || e.text == "n" || e.text == "Т" || e.text == "т")) {
+            root.command(PlayerAction.next,0);
+        } else if e.text == Key.PageUp || (e.modifiers.shift && (e.text == "P" || e.text == "p" || e.text == "З" || e.text == "з")) {
+            root.command(PlayerAction.previous,0);
+        } else if e.text == "a" || e.text == "A" || e.text == "ф" || e.text == "Ф" {
+            if root.audio-count > 1 { root.command(PlayerAction.audio,mod(root.info.audio+1,root.audio-count)); }
+        } else if e.text == "v" || e.text == "V" || e.text == "м" || e.text == "М" {
+            if root.sub-count > 1 { root.command(PlayerAction.subtitles,mod(root.info.subtitle+1,root.sub-count)); }
+        } else if e.text == Key.Home || e.text == "0" { root.command(PlayerAction.seek,0); }
+        else if e.text == Key.End { root.command(PlayerAction.seek,1); }
+        else if e.text == "1" || e.text == "2" || e.text == "3" || e.text == "4" || e.text == "5"
+            || e.text == "6" || e.text == "7" || e.text == "8" || e.text == "9" {
+            root.command(PlayerAction.seek,e.text.to-float() / 10);
+        } else { return reject; }
+        return accept;
+    }
+}

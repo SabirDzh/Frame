@@ -34,7 +34,7 @@ pub enum IndexEvent {
     State,
     /// Discovered matches in the current walk. The total is still unknown.
     Progress(u64),
-    Scanned(crate::db::QueueCounts),
+    Scanned(crate::db::QueueCounts, bool),
     Card(i64),
 }
 
@@ -366,9 +366,16 @@ fn run(shared: &Shared, db: &Db, paths: &AppPaths, tools: &MediaTools) -> io::Re
         }
         let stats = scan_result?;
         shared.lock().state.scanned = stats.matched;
-        (shared.notify)(IndexEvent::Scanned(db.queue_counts().map_err(db_error)?));
+        (shared.notify)(IndexEvent::Scanned(
+            db.queue_counts().map_err(db_error)?,
+            stats.changed,
+        ));
         loop {
             shared.ready(db, Some(Phase::Indexing))?;
+            // A requested refresh takes priority over the remaining JPEG queue.
+            if shared.lock().scan_requested {
+                break;
+            }
             let Some(job) = shared.next_job(db)? else {
                 shared.lock().state.phase = Phase::Idle;
                 break;
@@ -438,7 +445,9 @@ fn process(
     if fingerprint != (job.size_bytes, job.mtime_unix) {
         return Err(io::Error::other("File changed before extraction"));
     }
-    media_tools::extract(tools, &source, output, &|| shared.interrupt())
+    media_tools::extract(tools, &source, output, &|| {
+        shared.interrupt() || shared.lock().scan_requested
+    })
 }
 
 fn log_failure(dir: &Path, id: i64, msg: &str) -> io::Result<()> {

@@ -16,6 +16,29 @@ export struct VideoData {
 
 component VideoTile inherits Rectangle {
     callback play();
+    callback hover(string,bool);
+    in property <image> hover-image;
+    in property <float> hover-progress;
+    in property <string> hover-id;
+    in property <bool> preview-enabled;
+    private property <string> pointed: preview-enabled && hit.has-hover ? video.key : "";
+    private property <string> last;
+    private property <bool> live: pointed != "" && pointed == hover-id && hover-image.width > 0;
+    changed pointed => {
+        wait.stop();
+        if last != "" { root.hover(last,false); last = ""; }
+        if pointed != "" { wait.start(); }
+    }
+    wait := Timer {
+        running: false; interval: 450ms;
+        triggered => {
+            self.stop();
+            if root.pointed != "" {
+                root.last = root.pointed;
+                root.hover(root.last,true);
+            }
+        }
+    }
     accessible-role: button;
     accessible-label: "Смотреть " + video.title;
     accessible-action-default => { root.play(); }
@@ -26,12 +49,12 @@ component VideoTile inherits Rectangle {
         background: Theme.panel;
         border-radius: 13px;
         clip: true;
-        if root.video.ready: Image {
+        if root.video.ready || root.live: Image {
             width: parent.width; height: parent.height;
-            source: root.video.preview;
+            source: root.live ? root.hover-image : root.video.preview;
             image-fit: cover;
         }
-        if !root.video.ready: Rectangle {
+        if !root.video.ready && !root.live: Rectangle {
             Image {
                 width: 33px; height: 33px;
                 y: (parent.height - self.height) / 2 - (root.video.failed ? 11px : 0px);
@@ -44,7 +67,7 @@ component VideoTile inherits Rectangle {
                 horizontal-alignment: center; color: Theme.muted;
             }
         }
-        if root.video.duration != "": Rectangle {
+        if root.video.duration != "" && !root.live: Rectangle {
             x: parent.width - self.width - 9px;
             y: parent.height - self.height - (root.continuing ? 20px : 9px);
             width: duration-text.preferred-width + 17px; height: 24px;
@@ -57,7 +80,7 @@ component VideoTile inherits Rectangle {
             }
         }
         Rectangle {
-            opacity: hit.has-hover && root.video.key != "" ? 1 : 0;
+            opacity: hit.has-hover && root.video.key != "" && !root.live ? 1 : 0;
             visible: self.opacity > 0;
             animate opacity { duration: Theme.quick; }
             background: #00000024;
@@ -68,7 +91,11 @@ component VideoTile inherits Rectangle {
                 Image { width: 24px; height: 24px; source: @image-url("icons/resume.svg"); }
             }
         }
-        if root.continuing && root.video.fraction > 0: Rectangle {
+        if root.live: Rectangle {
+            y: parent.height - 3px; height: 3px; background: #ffffff3d;
+            Rectangle { x: 0px; width: root.hover-progress * parent.width; background: Theme.accent; }
+        }
+        if !root.live && root.continuing && root.video.fraction > 0: Rectangle {
             x: 10px; width: parent.width - 20px; height: 4px; y: parent.height - 10px;
             border-radius: 2px; background: #ffffff60;
             Rectangle {
@@ -104,6 +131,21 @@ component VideoTile inherits Rectangle {
 
 export component Feed inherits Rectangle {
     in property <[VideoData]> cards;
+    in property <string> hover-id;
+    in property <image> hover-image;
+    in property <float> hover-progress;
+    in property <bool> preview-enabled;
+    callback hover-video(string);
+    private property <string> requested;
+    function set-hover(key:string) {
+        if self.requested != key {
+            self.requested = key;
+            self.hover-video(key);
+        }
+    }
+    private property <length> scroll: list.content-y;
+    changed scroll => { self.set-hover(""); }
+    changed preview-enabled => { if !self.preview-enabled { self.set-hover(""); } }
     in property <[FolderData]> folders;
     in property <bool> continuing;
     callback enter(string);
@@ -134,6 +176,14 @@ export component Feed inherits Rectangle {
                     width: root.tile-width; height: parent.height;
                     video: root.cards[(i - root.folder-rows) * root.columns + j];
                     continuing: root.continuing;
+                    preview-enabled: root.preview-enabled;
+                    hover-id: root.requested == root.hover-id ? root.hover-id : "";
+                    hover-image: root.hover-image;
+                    hover-progress: root.hover-progress;
+                    hover(key,on) => {
+                        if on { root.set-hover(key); }
+                        else if key == root.requested { root.set-hover(""); }
+                    }
                     play => { root.play(self.video.key); }
                 }
             }

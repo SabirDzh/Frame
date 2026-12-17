@@ -101,6 +101,7 @@ impl Db {
              ON videos(rel_dir,added_at DESC,id DESC) WHERE listed=1",
             params![],
         )?;
+        videos::prepare_title_order(&conn)?;
         Ok(Self { conn })
     }
 

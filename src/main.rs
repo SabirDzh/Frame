@@ -4,9 +4,11 @@ slint::include_modules!();
 
 mod backdrop;
 mod cards;
+mod hover;
 mod library;
 mod picker;
 mod playback;
+mod surfaces;
 mod timeline;
 mod updates;
 mod volume_events;
@@ -22,6 +24,8 @@ use std::sync::mpsc;
 
 enum Request {
     Play(i64),
+    Hover(Option<i64>),
+    Rescan,
     Control(PlayerAction, f32),
     Backdrop(bool),
     Filter(FeedQuery),
@@ -81,25 +85,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     window.set_windows_controls(cfg!(windows));
     let (tx, rx) = mpsc::channel::<Request>();
     window.set_cards(ModelRc::new(Cards::new(tx.clone())));
+    let hover = tx.clone();
+    window.on_hover_video(move |key| {
+        let _ = hover.send(Request::Hover(key.parse().ok()));
+    });
+    let rescan = tx.clone();
+    window.on_rescan(move || {
+        let _ = rescan.send(Request::Rescan);
+    });
     let play = tx.clone();
     window.on_play(move |key| {
         if let Ok(id) = key.parse::<i64>() {
             let _ = play.send(Request::Play(id));
         }
     });
-    let controls = tx.clone();
-    let weak = window.as_weak();
-    window.on_control(move |op, value| {
-        if op == PlayerAction::Fullscreen {
-            if let Some(window) = weak.upgrade() {
-                window
-                    .window()
-                    .set_fullscreen(!window.window().is_fullscreen());
-            }
-        } else {
-            let _ = controls.send(Request::Control(op, value));
-        }
-    });
+    let mini = MiniWindow::new()?;
+    surfaces::bind(&window, &mini, tx.clone());
     let backdrop = tx.clone();
     window.on_backdrop_needed(move |needed| {
         let _ = backdrop.send(Request::Backdrop(needed));
@@ -294,7 +295,112 @@ mod tests {
             (exact.as_slice()[0], exact.as_slice()[799]),
             (picture, picture)
         );
+        // Fullscreen navigation is always reachable, even with no next item.
+        let actions = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sent = actions.clone();
+        ui.on_control(move |action, value| sent.borrow_mut().push((action, value)));
+        use slint::platform::{Key, PointerEventButton, WindowEvent};
+        window.set_fullscreen(true);
+        let point = slint::LogicalPosition::new(32., 32.);
+        window.dispatch_event(WindowEvent::PointerMoved { position: point });
+        for pressed in [true, false] {
+            let button = PointerEventButton::Left;
+            window.dispatch_event(if pressed {
+                WindowEvent::PointerPressed {
+                    position: point,
+                    button,
+                }
+            } else {
+                WindowEvent::PointerReleased {
+                    position: point,
+                    button,
+                }
+            });
+        }
+        let key = |text: slint::SharedString| {
+            window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            window.dispatch_event(WindowEvent::KeyReleased { text });
+        };
+        key(Key::F11.into());
+        key("л".into());
+        key("7".into());
+        key(Key::LeftArrow.into());
+        key("i".into());
+        let keys = actions.borrow();
+        use super::PlayerAction as A;
+        assert_eq!(
+            &keys[..],
+            &[
+                (A::Back, 0.),
+                (A::Fullscreen, 0.),
+                (A::Toggle, 0.),
+                (A::Seek, 0.7),
+                (A::Skip, -5.),
+                (A::Pip, 0.)
+            ]
+        );
         ui.invoke_hide_player();
+        window.set_fullscreen(false);
+        check_mini(ui);
+    }
+
+    fn check_mini(ui: &super::AppWindow) {
+        use super::{MiniWindow, PlayerAction as A, Request};
+        use slint::{
+            ComponentHandle, LogicalPosition, LogicalSize,
+            platform::{PointerEventButton, WindowEvent},
+        };
+        let mini = MiniWindow::new().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        super::surfaces::bind(ui, &mini, tx);
+        ui.set_playback(super::PlaybackInfo {
+            rate: 2,
+            volume: 35,
+            paused: true,
+            fraction: 0.36,
+            ..Default::default()
+        });
+        ui.invoke_show_player();
+        ui.invoke_control(A::Pip, 0.);
+        let window = mini.window();
+        window.set_size(LogicalSize::new(640., 360.));
+        assert!(ui.get_pip() && ui.get_in_player() && window.is_visible());
+        assert_eq!(mini.get_frame().size(), ui.get_player_frame().size());
+        assert_eq!(mini.get_info().fraction, 0.36);
+        let click = |x, y| {
+            let position = LogicalPosition::new(x, y);
+            let button = PointerEventButton::Left;
+            window.dispatch_event(WindowEvent::PointerMoved { position });
+            window.dispatch_event(WindowEvent::PointerPressed { position, button });
+            window.dispatch_event(WindowEvent::PointerReleased { position, button });
+        };
+        let expect = |op, value: f32| {
+            let Request::Control(action, v) = rx.try_recv().unwrap() else {
+                panic!("expected a player action")
+            };
+            assert_eq!(action, op);
+            assert!((v - value).abs() < 0.005);
+        };
+        click(281., 326.);
+        expect(A::Skip, -5.);
+        click(320., 326.);
+        expect(A::Toggle, 0.);
+        click(358., 326.);
+        expect(A::Skip, 5.);
+        click(320., 296.);
+        expect(A::Seek, 0.5);
+        click(531., 326.);
+        click(465., 248.);
+        expect(A::Speed, 3.);
+        click(608., 28.);
+        assert!(!ui.get_pip() && ui.get_in_player() && !window.is_visible());
+        assert!(rx.try_recv().is_err());
+        ui.invoke_control(A::Pip, 0.);
+        click(30., 28.);
+        expect(A::Back, 0.);
+        ui.invoke_hide_player();
+        ui.invoke_sync_mini();
+        assert!(!ui.get_pip() && !window.is_visible());
     }
 
     #[test]
