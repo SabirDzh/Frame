@@ -67,20 +67,39 @@ export component ScanCenter inherits Rectangle {
     in property <string> status;
     in property <float> progress;
     callback toggle-pause();
-    height: 272px; width: 460px;
-    ScanRing { y: 0px; width: 76px; running: root.active && !root.paused; }
+    height: ring.height + 132px; width: 460px;
+    ring := ScanRing {
+        y: 0px; width: 114px; running: root.active && !root.paused;
+        accessible-role: button;
+        accessible-label: root.paused ? "Продолжить загрузку" : "Приостановить загрузку";
+        accessible-action-default => { if root.active { root.toggle-pause(); } }
+        Rectangle {
+            width: parent.width * 0.6; height: self.width; border-radius: self.width / 2;
+            background: hit.pressed ? Theme.pressed : hit.has-hover ? Theme.panel : transparent;
+            animate background { duration: Theme.quick; }
+        }
+        Image {
+            width: parent.width * 0.32; height: self.width;
+            source: root.paused ? @image-url("icons/resume.svg") : @image-url("icons/hold.svg");
+            colorize: Theme.fg;
+        }
+        hit := TouchArea {
+            enabled: root.active; mouse-cursor: pointer;
+            clicked => { root.toggle-pause(); }
+        }
+    }
     Text {
-        y: 94px; height: 31px; horizontal-alignment: center;
+        y: ring.height + 18px; height: 31px; horizontal-alignment: center;
         font-size: 23px; font-weight: 650; color: Theme.fg;
         text: root.paused ? "Загрузка приостановлена" :
             root.scanning ? "Ищем видео" : "Подготавливаем превью";
     }
     Text {
-        y: 131px; height: 21px; horizontal-alignment: center;
+        y: ring.height + 55px; height: 21px; horizontal-alignment: center;
         font-size: 14px; color: Theme.muted; text: root.source-name; overflow: elide;
     }
     if !root.scanning: Rectangle {
-        y: 171px; height: 4px; width: 308px;
+        y: ring.height + 95px; height: 4px; width: 308px;
         background: Theme.line; border-radius: 2px;
         Rectangle {
             x: 0px; width: parent.width * root.progress; border-radius: 2px;
@@ -92,14 +111,8 @@ export component ScanCenter inherits Rectangle {
         }
     }
     Text {
-        y: root.scanning ? 169px : 187px; height: 20px; horizontal-alignment: center;
+        y: ring.height + (root.scanning ? 93px : 111px); height: 20px; horizontal-alignment: center;
         font-size: 14px; color: Theme.fg;
         text: root.scanning ? "Найдено видео  ·  " + root.found : root.status;
-    }
-    Action {
-        y: 227px; width: root.paused ? 163px : 124px;
-        label: root.paused ? "Продолжить" : "Пауза";
-        icon: root.paused ? @image-url("icons/resume.svg") : @image-url("icons/hold.svg");
-        activated => { root.toggle-pause(); }
     }
 }

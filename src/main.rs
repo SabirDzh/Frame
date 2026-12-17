@@ -110,6 +110,54 @@ mod tests {
     use rusqlite::{Connection, params};
 
     #[test]
+    fn loading_ring_is_the_pause_and_resume_target() {
+        use slint::platform::{
+            self, Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent,
+            software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+        };
+        use slint::{ComponentHandle, LogicalPosition, LogicalSize};
+        use std::rc::Rc;
+
+        struct TestPlatform;
+        impl Platform for TestPlatform {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+                Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
+            }
+        }
+        platform::set_platform(Box::new(TestPlatform)).unwrap();
+        let ui = super::AppWindow::new().unwrap();
+        ui.set_source_name("Кино".into());
+        ui.set_working(true);
+        ui.set_scanning(true);
+        let weak = ui.as_weak();
+        ui.on_toggle_pause(move || {
+            let ui = weak.unwrap();
+            ui.set_paused(!ui.get_paused());
+        });
+        ui.show().unwrap();
+        let window = ui.window();
+        window.set_size(LogicalSize::new(1220., 812.));
+        let click = |x, y| {
+            let position = LogicalPosition::new(x, y);
+            let button = PointerEventButton::Left;
+            window.dispatch_event(WindowEvent::PointerMoved { position });
+            window.dispatch_event(WindowEvent::PointerPressed { position, button });
+            window.dispatch_event(WindowEvent::PointerReleased { position, button });
+        };
+        click(610., 340.); // Center of the ring.
+        assert!(ui.get_paused());
+        click(610., 517.); // Former standalone button.
+        assert!(ui.get_paused());
+        ui.set_scanning(false);
+        click(658., 340.); // Outer dots are part of the same target.
+        assert!(!ui.get_paused());
+        ui.set_working(false);
+        click(610., 340.);
+        assert!(!ui.get_paused());
+        ui.hide().unwrap();
+    }
+
+    #[test]
     fn sqlite_round_trips_unicode_path_as_data() -> rusqlite::Result<()> {
         let connection = Connection::open_in_memory()?;
         let path = "Семейное видео/Лето '26 — 100%_готово.MKV";

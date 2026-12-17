@@ -100,8 +100,4 @@ export component ScanRing inherits Rectangle {
         background: root.running ? Theme.accent : Theme.faint;
         opacity: root.running ? max(0.16, 1 - lag * 0.096) : 0.7;
     }
-    if root.width >= 40px: Image {
-        width: parent.width * 0.32; height: self.width;
-        source: root.running ? @image-url("icons/resume.svg") : @image-url("icons/hold.svg");
-    }
 }
