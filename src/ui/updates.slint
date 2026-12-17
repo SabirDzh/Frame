@@ -1,27 +1,5 @@
 import { Action, Theme } from "common.slint";
 
-export component VersionButton inherits Rectangle {
-    in property <string> version;
-    in property <bool> available;
-    callback activated();
-    width: 106px; height: 42px; border-radius: 21px;
-    background: hit.pressed ? Theme.pressed : hit.has-hover ? Theme.hover : Theme.panel;
-    animate background { duration: Theme.quick; }
-    accessible-role: button;
-    accessible-label: (available ? "Есть обновление" : "Проверка обновлений") + ", версия " + version;
-    accessible-action-default => { root.activated(); }
-    HorizontalLayout {
-        height: 20px; alignment: center; spacing: 8px;
-        Image { source: @image-url("icons/update.svg"); width: 19px; height: 19px; colorize: Theme.fg; }
-        Text { text: "v" + root.version; font-size: 14px; font-weight: 600; color: Theme.fg; vertical-alignment: center; }
-    }
-    if root.available: Rectangle {
-        x: parent.width - 14px; y: 1px; width: 12px; height: 12px;
-        border-width: 2px; border-color: Theme.bg; background: Theme.accent; border-radius: 6px;
-    }
-    hit := TouchArea { mouse-cursor: pointer; clicked => { root.activated(); } }
-}
-
 export component UpdatePanel inherits Rectangle {
     in property <string> installed;
     in property <string> latest;

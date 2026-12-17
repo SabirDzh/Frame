@@ -181,7 +181,8 @@ impl Db {
         let mut stmt = self
             .conn
             .prepare_cached(match (filter.continuing, filter.sort) {
-                (true, _) => feed!(history, "p.updated_at DESC,v.id DESC"),
+                (true, Sort::Added) => feed!(history, "p.updated_at DESC,v.id DESC"),
+                (true, Sort::Title) => feed!(history, "v.title_fold,v.id"),
                 (_, Sort::Added) => feed!(feed, "v.added_at DESC,v.id DESC"),
                 (_, Sort::Title) => feed!(feed, "v.title_fold,v.id"),
             })?;

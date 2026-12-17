@@ -7,6 +7,7 @@ export component PlayerView inherits Rectangle {
     in property <string> video-title;
     in property <PlaybackInfo> info;
     in property <image> frame;
+    in property <image> backdrop;
     in property <bool> has-frame;
     in property <bool> has-next;
     in property <bool> full;
@@ -18,12 +19,13 @@ export component PlayerView inherits Rectangle {
     pure callback preview(float) -> image;
     callback action(PlayerAction, float);
     private property <Page> page: Page.closed;
-    private property <bool> wide;
+    private property <bool> zoomed;
+    private property <bool> crop: zoomed && !full;
+    private property <float> aspect: max(1, frame.width) / max(1, frame.height);
     private property <bool> autoplay: true;
     private property <int> last-sub: 1;
     private property <bool> awake: true;
     private property <bool> showing: awake || !info.playing || page != Page.closed || controls.has-hover || bar.hovering;
-    private property <bool> framed: !full && !wide;
     private property <bool> ready: has-frame && error == "";
     private property <bool> pulse;
     private property <bool> pause-mark;
@@ -33,6 +35,7 @@ export component PlayerView inherits Rectangle {
     public function activate() {
         self.deactivate();
         self.last-sub = 1;
+        self.zoomed = false;
         keys.focus();
         self.wake();
     }
@@ -103,14 +106,28 @@ export component PlayerView inherits Rectangle {
         pointer-event(e) => { if e.kind == PointerEventKind.move { root.wake(); } }
     }
     canvas := Rectangle {
-        width: root.width - (root.framed ? 8px : 0px);
-        height: root.framed ? clamp(self.width * 9 / 16,root.height - 128px,root.height - 10px) : root.height;
-        border-radius: root.framed ? 12px : 0px;
+        x: 0px; y: 0px; width: root.width; height: root.height;
         background: black;
         clip: true;
+        private property <bool> sides: self.width > self.height * root.aspect;
+        private property <length> gap: sides ? (self.width - self.height * root.aspect) / 2
+            : (self.height - self.width / root.aspect) / 2;
+        // Only paint the exposed strips. Extend them one pixel under the
+        // foreground so rounding at fractional scale factors cannot leave seams.
+        for side[i] in root.ready && !root.crop && canvas.gap > 0px ? 2 : 0: Rectangle {
+            width: canvas.sides ? canvas.gap + 1px : canvas.width;
+            height: canvas.sides ? canvas.height : canvas.gap + 1px;
+            x: i == 0 ? 0px : canvas.width - self.width;
+            y: i == 0 ? 0px : canvas.height - self.height;
+            clip: true;
+            Image {
+                x: -parent.x; y: -parent.y; width: canvas.width; height: canvas.height;
+                source: root.backdrop; image-fit: fill;
+            }
+        }
         if root.ready: Image {
             source: root.frame; width: 100%; height: 100%;
-            image-fit: contain;
+            image-fit: root.crop ? cover : contain;
         }
         if !root.ready: Text {
             width: parent.width - 60px; wrap: word-wrap;
@@ -148,14 +165,14 @@ export component PlayerView inherits Rectangle {
                 height: 136px; y: 0px;
                 background: @linear-gradient(180deg,#00000099,#00000000);
                 Text {
-                    x: 24px; y: clamp((canvas.height - canvas.width * 9 / 16) / 2 - 36px,16px,52px);
+                    x: 24px; y: clamp((canvas.height - canvas.width / root.aspect) / 2 - 36px,16px,52px);
                     height: 31px; width: parent.width - 48px; vertical-alignment: center;
                     text: root.video-title; color: white; font-size: 20px;
                     font-weight: 650; overflow: elide;
                 }
             }
-            if !root.full && canvas.y < root.title-inset + 40px: PlayerButton {
-                x: 12px; y: max(12px, root.title-inset + 6px - canvas.y); standalone: true;
+            if !root.full: PlayerButton {
+                x: 12px; y: max(12px, root.title-inset + 6px); standalone: true;
                 opacity: !root.ready || self.hovered || (picture.has-hover && picture.mouse-y < 90px) ? 1 : 0;
                 animate opacity { duration: Theme.quick; }
                 icon: @image-url("icons/back.svg"); name: "В библиотеку (Esc)";
@@ -261,10 +278,10 @@ export component PlayerView inherits Rectangle {
                         }
                     }
                     if !root.full: PlayerButton {
-                        x: 152px; name: root.wide ? "Обычный режим" : "Широкий режим";
+                        x: 152px; name: root.zoomed ? "Показать видео целиком" : "Заполнить окно с обрезкой";
                         align-right: true;
-                        icon: root.wide ? @image-url("icons/window.svg") : @image-url("icons/theater.svg");
-                        activate => { root.wide = !root.wide; root.wake(); }
+                        icon: root.zoomed ? @image-url("icons/window.svg") : @image-url("icons/theater.svg");
+                        activate => { root.zoomed = !root.zoomed; root.wake(); }
                     }
                     PlayerButton {
                         x: buttons.width - 48px; align-right: true;
@@ -293,20 +310,6 @@ export component PlayerView inherits Rectangle {
                 audio-tracks: root.audio-tracks; subtitle-tracks: root.subtitle-tracks;
                 action(op,v) => { root.do(op,v); }
             }
-        }
-    }
-    if root.framed && canvas.y >= root.title-inset + 40px: Rectangle {
-        y: root.title-inset; height: canvas.y - self.y;
-        visible: root.showing;
-        PlayerButton {
-            x: 12px; icon: @image-url("icons/back.svg"); name: "В библиотеку (Esc)";
-            align-left: true; tip-below: true;
-            activate => { root.do(PlayerAction.back,0); }
-        }
-        Text {
-            x: 60px; width: parent.width - 83px;
-            text: root.video-title; color: white; overflow: elide;
-            font-size: 18px; font-weight: 600;
         }
     }
 }

@@ -81,6 +81,12 @@ fn send(ui: &Weak<AppWindow>, f: impl FnOnce(AppWindow) + Send + 'static) {
     let _ = ui.upgrade_in_event_loop(f);
 }
 
+fn clear_picture(w: &AppWindow) {
+    w.set_has_frame(false);
+    w.set_player_frame(Image::default());
+    w.set_player_backdrop(Image::default());
+}
+
 impl Playback {
     pub fn visible(&self) -> bool {
         self.visible
@@ -114,8 +120,7 @@ impl Playback {
             w.set_player_title(title.into());
             w.set_has_next(next.is_some());
             w.set_player_error("".into());
-            w.set_player_frame(Image::default());
-            w.set_has_frame(false);
+            clear_picture(&w);
             w.set_audio_tracks(Default::default());
             w.set_subtitle_tracks(Default::default());
             w.set_playback(PlaybackInfo {
@@ -270,9 +275,12 @@ impl Playback {
             if item.seek_started.is_none() {
                 item.previews.remember(&frame, item.position, item.length);
             }
+            // Produce both layers from the same picture off the UI thread.
+            let backdrop = crate::backdrop::blurred(&frame);
             let queued = self.frame_queued.clone();
             queued.store(true, Ordering::Release);
             send(ui, move |w| {
+                w.set_player_backdrop(Image::from_rgb8(backdrop));
                 w.set_player_frame(Image::from_rgba8(frame));
                 w.set_has_frame(true);
                 queued.store(false, Ordering::Release);
@@ -394,8 +402,7 @@ impl Playback {
                 "Не удалось открыть видео. Проверьте файл и подключение диска.".into(),
             );
             w.set_has_next(false);
-            w.set_has_frame(false);
-            w.set_player_frame(Image::default());
+            clear_picture(&w);
             w.invoke_show_player();
         });
     }
@@ -424,8 +431,7 @@ impl Playback {
             }
             w.on_preview(|_| Image::default());
             w.set_chapters(Default::default());
-            w.set_has_frame(false);
-            w.set_player_frame(Image::default());
+            clear_picture(&w);
             w.invoke_hide_player();
         });
         result

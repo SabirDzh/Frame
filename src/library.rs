@@ -222,7 +222,7 @@ impl Library {
         } else if failures > 0 {
             format!("Без превью  ·  {failures}")
         } else {
-            "Индексация завершена".into()
+            String::new()
         };
         let offline =
             self.mount == Some(VolumeStatus::Disconnected) || phase == Phase::Disconnected;

@@ -368,6 +368,8 @@ fn continue_feed_excludes_finished_and_unstarted_and_searches_titles() {
     assert_eq!(list.len(), 2);
     assert_eq!(list[0].title, "Середина");
     assert_eq!(list[0].position_ms, Some(25));
+    q.sort = local_video_library::db::Sort::Title;
+    assert_eq!(db.query_feed(&q).unwrap()[0].title, "Ещё");
     q.search = "ЕЩЁ".into();
     assert_eq!(db.count_feed(&q).unwrap(), 1);
     let id = db.query_feed(&q).unwrap()[0].id;

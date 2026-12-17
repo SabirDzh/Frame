@@ -1,7 +1,7 @@
 import { IndexStatus, ScanCenter } from "index_status.slint";
-import { Theme, Action, Tab } from "common.slint";
+import { Theme, Sections, IconAction } from "common.slint";
 import { WindowControls } from "window_controls.slint";
-import { VersionButton, UpdatePanel } from "updates.slint";
+import { UpdatePanel } from "updates.slint";
 import { PlayerAction, PlayerView, PlaybackInfo, Cue } from "player_view.slint";
 export { PlayerAction, PlaybackInfo, Cue }
 import { Feed, VideoData } from "feed.slint";
@@ -55,10 +55,18 @@ export component AppWindow inherits Window {
     in-out property <string> directory;
     private property <bool> has-source: source-name != "";
     private property <bool> sorting;
+    private property <bool> recent-by-name;
+    private property <bool> title-order: section == 2 ? recent-by-name : by-name;
+    private property <string> date-label: section == 2 ? "По дате просмотра" : "По дате добавления";
+    private property <length> sort-width: 214px;
+    private property <length> header-y: header-offset + 21px;
+    private property <length> center-width: min(488px, body-width - 292px);
+    private property <length> status-y: tab-top + (loading ? 8px : 58px);
     private property <length> tab-top: title-height + 66px;
     private property <bool> ready: has-source && !loading;
     private property <bool> nested: section == 1 && directory != "";
     private property <bool> warning: offline || problem != "";
+    changed warning => { if root.warning { root.sorting = false; } }
     changed loading => { if root.loading { root.sorting = false; root.updates-open = false; surface.focus(); } }
     private property <length> margin: self.width >= 1000px ? 34px : 24px;
     private property <length> body-width: self.width - 2*margin;
@@ -72,6 +80,7 @@ export component AppWindow inherits Window {
     in property <string> player-title;
     in property <string> player-error;
     in property <image> player-frame;
+    in property <image> player-backdrop;
     in property <bool> has-frame;
     in property <bool> has-next;
     in property <[Cue]> chapters;
@@ -81,7 +90,7 @@ export component AppWindow inherits Window {
     in-out property <bool> in-player;
     public function show-player() { root.in-player = true; player.activate(); }
     public function hide-player() { player.deactivate(); root.in-player = false; surface.focus(); }
-    function refresh() { self.query(self.section, self.directory, self.search, self.by-name); }
+    function refresh() { self.query(self.section, self.directory, self.search, self.title-order); }
     function open-picker() {
         surface.focus();
         self.sorting = false;
@@ -102,6 +111,7 @@ export component AppWindow inherits Window {
         self.choosing = false;
         self.search = "";
         self.by-name = false;
+        self.recent-by-name = false;
         self.section = 0;
         self.directory = "";
         surface.focus();
@@ -127,8 +137,8 @@ export component AppWindow inherits Window {
 
     search-box := Rectangle {
         visible: root.ready;
-        x: root.margin; y: root.header-offset + 21px;
-        width: root.body-width - 313px;
+        x: (parent.width - self.width) / 2; y: root.header-y;
+        width: root.center-width;
         height: 42px; border-radius: 21px;
         background: input.has-focus ? Theme.bg : Theme.panel;
         animate background, border-color { duration: Theme.quick; }
@@ -190,58 +200,38 @@ export component AppWindow inherits Window {
             }
         }
     }
-    if root.ready || root.warning || (root.loading && root.paused): Action {
-        x: parent.width - root.margin - self.width; y: root.header-offset + 21px; height: 42px; width: 179px;
-        label: "Выбрать папку"; icon: @image-url("icons/add.svg"); primary: true;
-        activated => { root.open-picker(); }
+    if root.ready: Sections {
+        x: search-box.x; width: search-box.width;
+        y: root.tab-top + (48px - self.height) / 2;
+        selected: root.section;
+        switch-to(index) => { root.switch-to(index); }
     }
 
-    if root.ready: Rectangle {
-        x: root.margin; width: root.body-width; y: root.tab-top; height: 48px;
-        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
-        Tab {
-            x: -14px; width: 111px; label: "Лента"; icon: @image-url("icons/grid.svg");
-            selected: root.section == 0; activated => { root.switch-to(0); }
+    if root.ready && !root.warning: Rectangle {
+        x: parent.width - root.margin - self.width;
+        y: root.status-y + 2px; width: root.sort-width; height: 36px;
+        border-radius: 18px; background: sort-hit.has-hover || root.sorting ? Theme.hover : Theme.panel;
+        animate background { duration: Theme.quick; }
+        accessible-role: button; accessible-label: "Сортировка, " + order.text;
+        accessible-action-default => { surface.focus(); root.sorting = true; }
+        Image {
+            x: 15px; width: 19px; height: 19px;
+            source: @image-url("icons/order.svg"); colorize: Theme.fg;
         }
-        Tab {
-            x: 100px; width: 110px; label: "Папки"; icon: @image-url("icons/folder.svg");
-            selected: root.section == 1; activated => { root.switch-to(1); }
+        order := Text {
+            x: 43px; width: parent.width - 74px; overflow: elide;
+            font-size: 14px; font-weight: 500; color: Theme.fg;
+            text: root.title-order ? "По названию" : root.date-label;
         }
-        Tab {
-            x: 214px; width: 237px; label: "Продолжить просмотр"; icon: @image-url("icons/history.svg");
-            selected: root.section == 2; activated => { root.switch-to(2); }
+        Image {
+            x: parent.width - 30px; width: 16px; height: 16px;
+            source: @image-url("icons/down.svg"); colorize: Theme.muted;
         }
-        Rectangle {
-            x: root.section == 0 ? 0px : root.section == 1 ? 114px : 228px;
-            y: parent.height - 3px; height: 3px; border-radius: 2px;
-            width: root.section == 2 ? 209px : 82px;
-            background: Theme.accent;
-            animate x, width { duration: 170ms; easing: ease-out; }
-        }
-        if root.section != 2: Rectangle {
-            x: parent.width - self.width; width: root.by-name ? 169px : 211px; height: 36px;
-            border-radius: 18px; background: sort-hit.has-hover || root.sorting ? Theme.hover : Theme.panel;
-            animate background { duration: Theme.quick; }
-            accessible-role: button; accessible-label: "Сортировка";
-            accessible-action-default => { root.sorting = true; }
-            Image {
-                x: 15px; width: 19px; height: 19px;
-                source: @image-url("icons/order.svg"); colorize: Theme.fg;
-            }
-            Text {
-                x: 43px; font-size: 14px; font-weight: 500; color: Theme.fg;
-                text: root.by-name ? "По названию" : "По дате добавления";
-            }
-            Image {
-                x: parent.width - 30px; width: 16px; height: 16px;
-                source: @image-url("icons/down.svg"); colorize: Theme.muted;
-            }
-            sort-hit := TouchArea { mouse-cursor: pointer; clicked => { surface.focus(); root.sorting = true; } }
-        }
+        sort-hit := TouchArea { mouse-cursor: pointer; clicked => { surface.focus(); root.sorting = true; } }
     }
-
     if root.ready || root.warning: IndexStatus {
-        x: root.margin; width: root.body-width; y: root.tab-top + (root.loading ? 8px : 58px); height: 40px;
+        x: root.margin; width: root.body-width - (root.warning ? 0px : root.sort-width + 16px);
+        y: root.status-y; height: 40px;
         source-name: root.source-name;
         total: root.search != "" || root.nested || root.section == 2 ? root.view-count : root.total;
         offline: root.offline; problem: root.problem; status: root.status;
@@ -277,7 +267,7 @@ export component AppWindow inherits Window {
     if !root.loading && root.cards.length == 0 && root.folders.length == 0: Rectangle {
         y: root.has-source ? grid.y : root.title-height; height: parent.height - self.y;
         Rectangle {
-            height: root.has-source ? 158px : 242px;
+            height: 158px;
             Rectangle {
                 width: 80px; height: 80px; y: 0px;
                 background: Theme.panel; border-radius: 40px;
@@ -287,6 +277,9 @@ export component AppWindow inherits Window {
                     source: !root.has-source ? @image-url("icons/folder.svg") :
                         root.search != "" ? @image-url("icons/search.svg") :
                         root.section == 2 ? @image-url("icons/history.svg") : @image-url("icons/film.svg");
+                }
+                if !root.has-source: TouchArea {
+                    mouse-cursor: pointer; clicked => { root.open-picker(); }
                 }
                 if !root.has-source: Rectangle {
                     x: 50px; y: 50px; width: 30px; height: 30px; border-radius: 15px;
@@ -308,18 +301,30 @@ export component AppWindow inherits Window {
                     root.search != "" ? "Попробуйте изменить запрос." :
                     root.section == 2 ? "Здесь появятся видео, которые вы не досмотрели." : "";
             }
-            if !root.has-source: Action {
-                y: 188px; width: 194px; height: 44px; label: "Выбрать папку";
-                icon: @image-url("icons/add.svg"); primary: true; activated => { root.open-picker(); }
-            }
         }
     }
 
-    if !root.loading && !root.in-player: VersionButton {
-        x: parent.width - root.margin - self.width - (root.ready || root.warning ? 191px : 0px);
-        y: root.header-offset + 21px;
-        version: root.app-version; available: root.new-version != "";
-        activated => { surface.focus(); root.updates-open = true; }
+    if !root.in-player && (!root.loading || root.warning || root.paused): Rectangle {
+        x: root.margin; y: root.header-y; width: root.body-width; height: 42px;
+        Image {
+            x: -5px; width: 50px; height: 50px;
+            source: @image-url("icons/mark.svg");
+        }
+        Text {
+            x: 49px; text: "Frame"; color: Theme.fg;
+            font-size: 24px; font-weight: 750; letter-spacing: -0.6px;
+        }
+        if !root.loading: IconAction {
+            x: parent.width - 94px; icon: @image-url("icons/update.svg");
+            label: (root.new-version != "" ? "Есть обновление" : "Проверка обновлений") + ", версия " + root.app-version;
+            badge: root.new-version != "";
+            activated => { surface.focus(); root.updates-open = true; }
+        }
+        IconAction {
+            x: parent.width - self.width; icon: @image-url("icons/add.svg");
+            label: "Выбрать папку"; primary: true;
+            activated => { root.open-picker(); }
+        }
     }
     if root.updates-open: Rectangle {
         TouchArea { clicked => { root.updates-open = false; } }
@@ -332,22 +337,27 @@ export component AppWindow inherits Window {
         }
     }
 
-    if root.sorting && root.ready: Rectangle {
+    if root.sorting && root.ready && !root.warning: Rectangle {
         TouchArea { clicked => { root.sorting = false; } }
         Rectangle {
-            x: parent.width - root.margin - self.width; y: root.tab-top + 49px; width: 229px; height: 101px;
+            x: parent.width - root.margin - self.width; y: root.status-y + 44px; width: root.sort-width; height: 101px;
             background: Theme.popup; border-radius: 14px; border-width: 1px; border-color: Theme.line;
-            for label[i] in ["По дате добавления","По названию"]: Rectangle {
+            for label[i] in [root.date-label,"По названию"]: Rectangle {
                 x: 6px; y: 6px + i * 45px; width: parent.width - 12px; height: 44px;
                 border-radius: 9px; background: option-hit.has-hover ? #ffffff1f : transparent;
                 Text { x: 11px; text: label; color: Theme.fg; font-size: 14px; }
-                if root.by-name == (i == 1): Image {
+                if root.title-order == (i == 1): Image {
                     x: parent.width - 29px; width: 18px; height: 18px;
                     colorize: Theme.fg; source: @image-url("icons/check.svg");
                 }
                 option-hit := TouchArea {
                     mouse-cursor: pointer;
-                    clicked => { root.by-name = i == 1; root.sorting = false; root.refresh(); }
+                    clicked => {
+                        if root.section == 2 { root.recent-by-name = i == 1; }
+                        else { root.by-name = i == 1; }
+                        root.sorting = false;
+                        root.refresh();
+                    }
                 }
             }
         }
@@ -362,7 +372,7 @@ export component AppWindow inherits Window {
         visible: root.in-player;
         title-inset: root.title-height;
         info: root.playback; video-title: root.player-title;
-        frame: root.player-frame; has-frame: root.has-frame;
+        frame: root.player-frame; backdrop: root.player-backdrop; has-frame: root.has-frame;
         has-next: root.has-next; full: root.full-screen;
         chapters: root.chapters;
         preview(f) => { return root.preview(f); }

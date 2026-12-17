@@ -49,35 +49,65 @@ export component Action inherits Rectangle {
     }
 }
 
-export component Tab inherits Rectangle {
+export component IconAction inherits Rectangle {
     in property <string> label;
     in property <image> icon;
-    in property <bool> selected;
+    in property <bool> primary;
+    in property <bool> badge;
     callback activated();
-    accessible-role: button;
-    accessible-label: label;
+    width: 42px; height: 42px; border-radius: self.height / 2;
+    background: primary ? (hit.pressed ? #cecece : hit.has-hover ? #e4e4e4 : Theme.fg)
+                        : hit.pressed ? Theme.pressed : hit.has-hover ? Theme.hover : Theme.panel;
+    animate background { duration: Theme.quick; }
+    accessible-role: button; accessible-label: label;
     accessible-action-default => { root.activated(); }
-    private property <color> ink: selected || hit.has-hover ? Theme.fg : Theme.muted;
-    animate ink { duration: Theme.quick; }
+    Image {
+        source: root.icon; width: 22px; height: 22px;
+        colorize: root.primary ? Theme.bg : Theme.fg;
+    }
+    if root.badge: Rectangle {
+        x: parent.width - 11px; y: 0px; width: 12px; height: 12px;
+        border-width: 2px; border-color: Theme.bg; background: Theme.accent; border-radius: 6px;
+    }
+    hit := TouchArea { mouse-cursor: pointer; clicked => { root.activated(); } }
+}
+
+export component Sections inherits Rectangle {
+    in property <int> selected;
+    callback switch-to(int);
+    height: 42px; border-radius: 21px; background: Theme.panel;
+    private property <length> segment-width: (self.width - 8px) / 3;
     Rectangle {
-        height: 38px; border-radius: 19px;
-        background: hit.pressed ? Theme.pressed : hit.has-hover ? Theme.panel : transparent;
+        x: 4px + root.selected * root.segment-width;
+        width: root.segment-width; height: parent.height - 8px; border-radius: self.height / 2;
+        background: Theme.fg;
+        animate x { duration: 150ms; easing: ease-out; }
+    }
+    for label[i] in ["Лента", "Папки", "Недавние"]: Rectangle {
+        x: 4px + i * root.segment-width; width: root.segment-width;
+        height: parent.height - 8px; border-radius: self.height / 2;
+        private property <bool> chosen: root.selected == i;
+        background: chosen ? transparent : hit.pressed ? Theme.pressed : hit.has-hover ? Theme.hover : transparent;
         animate background { duration: Theme.quick; }
-    }
-    HorizontalLayout {
-        height: 21px; alignment: center; spacing: 9px;
-        Image {
-            width: 21px; height: 21px;
-            source: root.icon; colorize: root.ink;
+        accessible-role: button;
+        accessible-label: label;
+        accessible-checkable: true; accessible-checked: chosen;
+        accessible-action-default => { root.switch-to(i); }
+        HorizontalLayout {
+            private property <color> ink: parent.chosen ? Theme.bg : hit.has-hover ? Theme.fg : Theme.muted;
+            animate ink { duration: Theme.quick; }
+            height: 20px; alignment: center; spacing: 8px;
+            Image {
+                width: 19px; height: 19px; colorize: parent.ink;
+                source: i == 0 ? @image-url("icons/grid.svg") :
+                    i == 1 ? @image-url("icons/folder.svg") : @image-url("icons/history.svg");
+            }
+            Text {
+                text: label; color: parent.ink; vertical-alignment: center;
+                font-size: 14px; font-weight: 600;
+            }
         }
-        Text {
-            text: root.label; color: root.ink; vertical-alignment: center;
-            font-size: 15px; font-weight: 600;
-        }
-    }
-    hit := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.activated(); }
+        hit := TouchArea { mouse-cursor: pointer; clicked => { root.switch-to(i); } }
     }
 }
 

@@ -2,6 +2,7 @@
 
 slint::include_modules!();
 
+mod backdrop;
 mod cards;
 mod library;
 mod picker;
@@ -113,7 +114,7 @@ mod tests {
     use rusqlite::{Connection, params};
 
     #[test]
-    fn loading_ring_is_the_pause_and_resume_target() {
+    fn library_controls_and_video_layout() {
         use slint::platform::{
             self, Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent,
             software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
@@ -155,13 +156,24 @@ mod tests {
         assert!(!ui.get_paused());
         ui.set_scanning(false);
         ui.set_loading(false);
-        click(1168., 172.); // Compact ring in the library header.
+        click(938., 172.); // Compact ring beside the sort button.
         assert!(ui.get_paused());
-        click(1168., 172.);
+        click(938., 172.);
         assert!(!ui.get_paused());
         ui.set_working(false);
-        click(1168., 172.);
+        click(938., 172.);
         assert!(!ui.get_paused());
+
+        for (x, section) in [(610., 1), (770., 2), (450., 0)] {
+            click(x, 118.);
+            assert_eq!(ui.get_section(), section);
+        }
+        click(1080., 172.);
+        click(1050., 270.);
+        assert!(ui.get_by_name());
+        click(1165., 58.);
+        assert!(ui.get_choosing());
+        ui.set_choosing(false);
 
         // The update check has its own button and must not affect indexing.
         let weak = ui.as_weak();
@@ -170,7 +182,7 @@ mod tests {
             assert!(!ui.get_checking_updates());
             ui.set_checking_updates(true);
         });
-        click(940., 58.);
+        click(1113., 58.);
         assert!(ui.get_updates_open());
         click(915., 217.);
         assert!(ui.get_checking_updates());
@@ -178,13 +190,55 @@ mod tests {
         assert!(!ui.get_paused());
         click(620., 300.);
         assert!(!ui.get_updates_open());
-        ui.set_source_name("".into());
         window.set_size(LogicalSize::new(760., 520.));
-        click(690., 58.);
+        for (x, section) in [(380., 1), (520., 2), (240., 0)] {
+            click(x, 118.);
+            assert_eq!(ui.get_section(), section);
+        }
+        ui.set_source_name("".into());
+        click(663., 58.);
         assert!(ui.get_updates_open());
         click(707., 117.);
         assert!(!ui.get_updates_open());
+        check_player_layout(&ui);
         ui.hide().unwrap();
+    }
+
+    // Test the actual software-rendered pixels, including the edges of the
+    // window. The same Slint platform is used for the library and the player.
+    fn check_player_layout(ui: &super::AppWindow) {
+        use local_video_library::player::Frame;
+        use slint::{ComponentHandle, Image, LogicalSize, Rgba8Pixel};
+
+        let window = ui.window();
+        let picture = Rgba8Pixel::new(220, 100, 40, 255);
+        let bg = Rgba8Pixel::new(132, 60, 24, 255);
+        let render = |w, h| {
+            let mut frame = Frame::new(w, h);
+            frame.make_mut_slice().fill(picture);
+            ui.set_player_backdrop(Image::from_rgb8(crate::backdrop::blurred(&frame)));
+            ui.set_player_frame(Image::from_rgba8(frame));
+            ui.set_has_frame(true);
+            window.take_snapshot().unwrap()
+        };
+        ui.invoke_show_player();
+        window.set_size(LogicalSize::new(800., 600.));
+        let portrait = render(90, 160);
+        let row = &portrait.as_slice()[300 * 800..301 * 800];
+        assert_eq!((row[0], row[210], row[590], row[799]), (bg, bg, bg, bg));
+        assert_eq!((row[240], row[560]), (picture, picture));
+        assert_eq!(portrait.as_slice()[400], picture);
+        let wide = render(240, 100);
+        assert_eq!(wide.as_slice()[400], bg);
+        assert_eq!(wide.as_slice()[450 * 800 + 400], picture);
+        // The controls darken the bottom edge but the image still shows through.
+        assert!(wide.as_slice()[500 * 800 + 400].r > 0);
+        let exact = render(160, 120);
+        assert_eq!(
+            (exact.as_slice()[0], exact.as_slice()[799]),
+            (picture, picture)
+        );
+        ui.invoke_hide_player();
     }
 
     #[test]
