@@ -151,6 +151,40 @@ fn wait_phase(ctrl: &IndexerController, phase: Phase) {
 }
 
 #[test]
+fn exactly_one_second_uses_first_frame_and_restarts_keep_cached_results() {
+    let tmp = Temp::new();
+    let (source, paths, db) = new_library(&tmp);
+    let movie = source.join("Ровно секунда.mp4");
+    generate_video(&movie, "color=c=red:size=64x64:rate=25:duration=1");
+    let bytes = fs::read(&movie).unwrap();
+    fs::write(source.join("broken.mkv"), b"broken").unwrap();
+    for pass in 0..2 {
+        let ctrl = IndexerController::start(paths.clone(), tools()).unwrap();
+        wait_phase(&ctrl, Phase::Idle);
+        let counts = db.queue_counts().unwrap();
+        assert_eq!((counts.done, counts.failed, counts.pending), (1, 1, 0));
+        let state = ctrl.state();
+        assert_eq!(
+            (state.generated, state.failed),
+            if pass == 0 { (1, 1) } else { (0, 0) }
+        );
+        let card = db
+            .query_feed(&FeedQuery::default())
+            .unwrap()
+            .into_iter()
+            .find(|c| c.rel_path == "Ровно секунда.mp4")
+            .unwrap();
+        assert_eq!(card.duration_ms, Some(1000));
+        let jpeg = paths
+            .preview_bytes(card.id, card.thumb_path.as_deref().unwrap())
+            .unwrap();
+        assert!(jpeg.starts_with(&[0xff, 0xd8]) && jpeg.ends_with(&[0xff, 0xd9]));
+        assert_eq!(fs::read(&movie).unwrap(), bytes);
+        ctrl.shutdown();
+    }
+}
+
+#[test]
 fn prioritizes_visible_pending_video_and_rejects_typescript() {
     use local_video_library::scanner::{scan_directory, worker::IndexEvent};
     let temp = Temp::new();

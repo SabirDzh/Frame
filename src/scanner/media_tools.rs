@@ -281,7 +281,8 @@ pub(super) fn extract(
         .and_then(|s| s.trim().parse::<f64>().ok())
         .filter(|s| s.is_finite() && *s >= 0.0 && *s < i64::MAX as f64 / 1000.0)
         .ok_or_else(|| io::Error::other("ffprobe: invalid duration"))?;
-    let seek = if seconds < 1.0 { "0" } else { "1" };
+    // At exactly one second, seeking to 1.0 lands at EOF.
+    let seek = if seconds <= 1.0 { "0" } else { "1" };
     let parent = output
         .parent()
         .ok_or_else(|| io::Error::other("No cache directory"))?;
