@@ -23,7 +23,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15
+          - runner: macos-26
             package: Frame-macOS-arm64
             host: aarch64-apple-darwin
             sha256: 693b5b5c678b019414d12076d646b70ad1b80b00bbe7ec01b46b4491f0121f36
