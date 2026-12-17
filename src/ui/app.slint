@@ -238,6 +238,9 @@ export component AppWindow inherits Window {
         total: root.search != "" || root.nested || root.section == 2 ? root.view-count : root.total;
         offline: root.offline; problem: root.problem; status: root.status;
         missing-previews: root.missing-previews;
+        working: root.working; paused: root.paused; progress: root.progress;
+        active: !root.in-player && !root.choosing && !root.minimized;
+        toggle-pause => { root.toggle-pause(); }
         check-volume => { root.check-volume(); }
     }
     if root.ready && root.nested: Breadcrumbs {
@@ -259,10 +262,8 @@ export component AppWindow inherits Window {
         }
     }
     if root.loading && root.has-source && !root.in-player && !root.warning: ScanCenter {
-        found: root.found; paused: root.paused; scanning: root.scanning;
+        found: root.found; paused: root.paused;
         active: root.working && !root.choosing && !root.minimized;
-        source-name: root.source-name;
-        progress: root.progress; status: root.status;
         toggle-pause => { root.toggle-pause(); }
     }
     if !root.loading && root.cards.length == 0 && root.folders.length == 0: Rectangle {

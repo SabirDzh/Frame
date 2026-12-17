@@ -1,5 +1,29 @@
 import { Theme, Action, ScanRing } from "common.slint";
 
+component ScanButton inherits ScanRing {
+    in property <bool> paused;
+    in property <bool> active;
+    callback toggle-pause();
+    running: root.active && !root.paused;
+    accessible-role: button;
+    accessible-label: root.paused ? "Продолжить загрузку" : "Приостановить загрузку";
+    accessible-action-default => { if root.active { root.toggle-pause(); } }
+    Rectangle {
+        width: max(24px, parent.width * 0.6); height: self.width; border-radius: self.width / 2;
+        background: hit.pressed ? Theme.pressed : hit.has-hover ? Theme.panel : transparent;
+        animate background { duration: Theme.quick; }
+    }
+    Image {
+        width: max(16px, parent.width * 0.32); height: self.width;
+        source: root.paused ? @image-url("icons/resume.svg") : @image-url("icons/hold.svg");
+        colorize: Theme.fg;
+    }
+    hit := TouchArea {
+        enabled: root.active; mouse-cursor: pointer;
+        clicked => { root.toggle-pause(); }
+    }
+}
+
 export component IndexStatus inherits Rectangle {
     in property <string> source-name;
     in property <string> status;
@@ -7,6 +31,11 @@ export component IndexStatus inherits Rectangle {
     in property <bool> offline;
     in property <bool> missing-previews;
     in property <string> problem;
+    in property <bool> working;
+    in property <bool> paused;
+    in property <bool> active;
+    in property <float> progress;
+    callback toggle-pause();
     callback check-volume();
     private property <bool> warning: offline || problem != "";
 
@@ -33,7 +62,7 @@ export component IndexStatus inherits Rectangle {
         }
         name := Text {
             x: 27px; height: 100%; vertical-alignment: center;
-            width: min(self.preferred-width, (parent.width - 220px) - count.width - 55px);
+            width: min(self.preferred-width, max(0px, parent.width - count.width - 345px));
             overflow: elide; text: root.source-name;
             color: Theme.fg; font-size: 14px; font-weight: 550;
         }
@@ -42,7 +71,28 @@ export component IndexStatus inherits Rectangle {
             text: "·   " + root.total + " видео";
             color: Theme.muted; font-size: 14px;
         }
-        Rectangle {
+        if root.working: Rectangle {
+            x: parent.width - self.width; width: 265px;
+            Text {
+                x: 0px; y: 1px; width: parent.width - 50px; height: 25px;
+                horizontal-alignment: right; vertical-alignment: center;
+                text: root.status; font-size: 13px; color: Theme.muted;
+            }
+            Rectangle {
+                x: 0px; y: 30px; width: parent.width - 50px; height: 3px;
+                background: Theme.line; border-radius: 1.5px;
+                Rectangle {
+                    x: 0px; width: parent.width * root.progress; border-radius: 1.5px;
+                    background: root.paused ? Theme.muted : Theme.accent;
+                }
+            }
+            ScanButton {
+                x: parent.width - self.width; width: 36px;
+                active: root.active; paused: root.paused;
+                toggle-pause => { root.toggle-pause(); }
+            }
+        }
+        if !root.working: Rectangle {
             x: parent.width - self.width; width: result.preferred-width + 25px;
             Image {
                 x: 0px; width: 17px; height: 17px;
@@ -56,63 +106,21 @@ export component IndexStatus inherits Rectangle {
     }
 }
 
-// Until all files have a terminal result the library has no browseable rows.
-// The same surface survives a manual pause, including a persisted pause.
+// Show only the count during discovery. The library takes over once the
+// complete list is committed, even while the preview queue is still busy.
 export component ScanCenter inherits Rectangle {
     in property <bool> paused;
-    in property <bool> scanning;
     in property <bool> active;
     in property <int> found;
-    in property <string> source-name;
-    in property <string> status;
-    in property <float> progress;
     callback toggle-pause();
-    height: ring.height + 132px; width: 460px;
-    ring := ScanRing {
-        y: 0px; width: 114px; running: root.active && !root.paused;
-        accessible-role: button;
-        accessible-label: root.paused ? "Продолжить загрузку" : "Приостановить загрузку";
-        accessible-action-default => { if root.active { root.toggle-pause(); } }
-        Rectangle {
-            width: parent.width * 0.6; height: self.width; border-radius: self.width / 2;
-            background: hit.pressed ? Theme.pressed : hit.has-hover ? Theme.panel : transparent;
-            animate background { duration: Theme.quick; }
-        }
-        Image {
-            width: parent.width * 0.32; height: self.width;
-            source: root.paused ? @image-url("icons/resume.svg") : @image-url("icons/hold.svg");
-            colorize: Theme.fg;
-        }
-        hit := TouchArea {
-            enabled: root.active; mouse-cursor: pointer;
-            clicked => { root.toggle-pause(); }
-        }
+    height: ring.height + 48px; width: 460px;
+    ring := ScanButton {
+        y: 0px; width: 114px; active: root.active; paused: root.paused;
+        toggle-pause => { root.toggle-pause(); }
     }
     Text {
-        y: ring.height + 18px; height: 31px; horizontal-alignment: center;
-        font-size: 23px; font-weight: 650; color: Theme.fg;
-        text: root.paused ? "Загрузка приостановлена" :
-            root.scanning ? "Ищем видео" : "Подготавливаем превью";
-    }
-    Text {
-        y: ring.height + 55px; height: 21px; horizontal-alignment: center;
-        font-size: 14px; color: Theme.muted; text: root.source-name; overflow: elide;
-    }
-    if !root.scanning: Rectangle {
-        y: ring.height + 95px; height: 4px; width: 308px;
-        background: Theme.line; border-radius: 2px;
-        Rectangle {
-            x: 0px; width: parent.width * root.progress; border-radius: 2px;
-            background: root.paused ? Theme.muted : Theme.accent;
-            if root.progress > 0: Rectangle {
-                x: parent.width - 4px; width: 8px; height: 8px;
-                border-radius: 4px; background: parent.background;
-            }
-        }
-    }
-    Text {
-        y: ring.height + (root.scanning ? 93px : 111px); height: 20px; horizontal-alignment: center;
-        font-size: 14px; color: Theme.fg;
-        text: root.scanning ? "Найдено видео  ·  " + root.found : root.status;
+        y: ring.height + 18px; height: 30px; horizontal-alignment: center;
+        font-size: 19px; font-weight: 550; color: Theme.fg;
+        text: "Найдено видео  ·  " + root.found;
     }
 }

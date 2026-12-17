@@ -65,14 +65,34 @@ impl Db {
             return Err(DbError::Invalid("SQLite WAL unavailable"));
         }
         conn.execute("PRAGMA synchronous=NORMAL", params![])?;
+        conn.query_row("PRAGMA wal_autocheckpoint=512", params![], |_| Ok(()))?;
+        conn.query_row("PRAGMA journal_size_limit=8388608", params![], |_| Ok(()))?;
         conn.execute("PRAGMA foreign_keys=ON", params![])?;
         conn.execute("PRAGMA temp_store=MEMORY", params![])?;
         conn.execute("PRAGMA trusted_schema=OFF", params![])?;
         let version: i64 = conn.query_row("PRAGMA user_version", params![], |row| row.get(0))?;
         match version {
             0 => Self::migrate(&conn)?,
-            1 => {}
+            1 | 2 => {}
             _ => return Err(DbError::Invalid("Unsupported database schema version")),
+        }
+        if version < 2 {
+            let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)?;
+            let version: i64 = tx.query_row("PRAGMA user_version", params![], |row| row.get(0))?;
+            if version == 1 {
+                for sql in [
+                    "ALTER TABLE videos ADD COLUMN listed INTEGER NOT NULL DEFAULT 1 CHECK(listed IN(0,1))",
+                    "ALTER TABLE indexer_state ADD COLUMN snapshot_ready INTEGER NOT NULL DEFAULT 0 CHECK(snapshot_ready IN(0,1))",
+                    "CREATE INDEX idx_listed_status ON videos(status,id) WHERE listed=1",
+                    "CREATE INDEX idx_listed_added ON videos(added_at DESC,id DESC) WHERE listed=1",
+                    "CREATE INDEX idx_listed_title ON videos(title_fold,id) WHERE listed=1",
+                    "CREATE INDEX idx_listed_dir ON videos(rel_dir,title_fold,id) WHERE listed=1",
+                    "PRAGMA user_version=2",
+                ] {
+                    tx.execute(sql, params![])?;
+                }
+            }
+            tx.commit()?;
         }
         Ok(Self { conn })
     }
@@ -159,13 +179,35 @@ pub(crate) fn valid_relative(path: &str) -> bool {
 mod tests {
     use super::*;
     #[test]
+    fn cancelled_scan_preserves_previous_snapshot_and_releases_staging_table() {
+        let db = Db::open(Path::new(":memory:")).unwrap();
+        let initial = db.begin_scan().unwrap();
+        initial.add("old.mp4", 9, 1).unwrap();
+        assert!(!db.snapshot_ready().unwrap());
+        initial.publish().unwrap();
+        let old = db.next_pending_job().unwrap().unwrap();
+        {
+            let partial = db.begin_scan().unwrap();
+            partial.add("other.mkv", 42, 5).unwrap();
+            db.save_position(old.video_id, 1200).unwrap();
+            assert_eq!(db.next_pending_job().unwrap().unwrap().rel_path, "old.mp4");
+        }
+        let retry = db.begin_scan().unwrap();
+        retry.add("old.mp4", 9, 1).unwrap();
+        retry.publish().unwrap();
+        assert!(db.snapshot_ready().unwrap());
+        assert_eq!(db.count_feed(&FeedQuery::default()).unwrap(), 1);
+        assert_eq!(db.position(old.video_id).unwrap(), Some(1200));
+    }
+
+    #[test]
     fn connection_settings() {
         let db = Db::open(Path::new(":memory:")).unwrap();
         for (sql, expected) in [
             ("PRAGMA foreign_keys", 1),
             ("PRAGMA synchronous", 1),
             ("PRAGMA busy_timeout", 5000),
-            ("PRAGMA user_version", 1),
+            ("PRAGMA user_version", 2),
         ] {
             let actual: i64 = db.conn.query_row(sql, params![], |r| r.get(0)).unwrap();
             assert_eq!(actual, expected);

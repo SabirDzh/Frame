@@ -24,6 +24,7 @@ enum Request {
     Filter(FeedQuery),
     Page(u64, usize),
     Preview(u64, i64, String),
+    Prioritize(u64, i64),
     Refresh(u64, i64),
     Index(u64, IndexEvent),
     Browse(i32),
@@ -144,15 +145,20 @@ mod tests {
             window.dispatch_event(WindowEvent::PointerPressed { position, button });
             window.dispatch_event(WindowEvent::PointerReleased { position, button });
         };
-        click(610., 340.); // Center of the ring.
+        click(610., 382.); // Center of the ring.
         assert!(ui.get_paused());
         click(610., 517.); // Former standalone button.
         assert!(ui.get_paused());
+        click(658., 382.); // Outer dots are part of the same target.
+        assert!(!ui.get_paused());
         ui.set_scanning(false);
-        click(658., 340.); // Outer dots are part of the same target.
+        ui.set_loading(false);
+        click(1168., 172.); // Compact ring in the library header.
+        assert!(ui.get_paused());
+        click(1168., 172.);
         assert!(!ui.get_paused());
         ui.set_working(false);
-        click(610., 340.);
+        click(1168., 172.);
         assert!(!ui.get_paused());
         ui.hide().unwrap();
     }

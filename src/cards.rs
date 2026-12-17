@@ -19,6 +19,7 @@ pub fn duration(ms: i64) -> String {
 struct Tile {
     id: i64,
     image_name: Option<String>,
+    pending: bool,
     data: VideoData,
 }
 
@@ -33,6 +34,7 @@ impl Tile {
         Self {
             id: card.id,
             image_name: card.thumb_path,
+            pending: card.status == "pending",
             data: VideoData {
                 key: card.id.to_string().into(),
                 title: card.title.into(),
@@ -172,6 +174,9 @@ impl Model for Cards {
         if let Some(pos) = pages.iter().position(|p| p.start == start) {
             pages.make_contiguous()[..=pos].rotate_right(1);
             if let Some(tile) = pages[0].tiles.get_mut(index - start) {
+                if std::mem::take(&mut tile.pending) {
+                    let _ = self.tx.send(Request::Prioritize(self.view.get(), tile.id));
+                }
                 if let Some(name) = tile.image_name.take() {
                     let _ = self
                         .tx
@@ -210,6 +215,8 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(Request::Refresh(3, 1))));
         cards.update(3, db.video_card(first).unwrap().unwrap(), "disk");
         assert_eq!(cards.row_data(0).unwrap().title, "b");
+        assert!(matches!(rx.try_recv(), Ok(Request::Prioritize(3, 2))));
+        cards.row_data(0);
         assert!(rx.try_recv().is_err());
         let row = cards.row_data(1).unwrap();
         assert_eq!(row.folder, "disk");

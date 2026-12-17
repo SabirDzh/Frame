@@ -1,5 +1,5 @@
 use super::{Db, DbError, Result, valid_relative};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 macro_rules! card_sql {
     () => {
         "SELECT v.id,v.rel_path,v.rel_dir,v.title,v.duration_ms,v.thumb_path,v.status,v.error_msg,
@@ -7,11 +7,22 @@ macro_rules! card_sql {
     };
 }
 
+// An exclusion affects automatic discovery, never the explicit watch history.
+// Starting playback still revalidates the file against the connected root.
 macro_rules! filters {
-    () => {
-        " WHERE (?1 IS NULL OR v.rel_dir=?1)
-           AND (?2 IS NULL OR v.title_fold LIKE ?2 ESCAPE '\\')
-           AND (?3=0 OR (p.position_ms>0 AND (coalesce(v.duration_ms,0)=0 OR p.position_ms<v.duration_ms)))"
+    (feed) => {
+        concat!(" WHERE v.listed=1", filters!(search))
+    };
+    (history) => {
+        concat!(
+            " WHERE p.position_ms>0
+        AND (coalesce(v.duration_ms,0)=0 OR p.position_ms<v.duration_ms)",
+            filters!(search)
+        )
+    };
+    (search) => {
+        " AND (?1 IS NULL OR v.rel_dir=?1)
+           AND (?2 IS NULL OR v.title_fold LIKE ?2 ESCAPE '\\')"
     };
 }
 
@@ -56,7 +67,74 @@ pub struct VideoCard {
     pub position_ms: Option<i64>,
 }
 
+// A scan may take minutes or pause at any entry. Its private TEMP table
+// neither holds a writer lock on the library nor publishes partial pages.
+pub(crate) struct ScanBatch<'a>(&'a Db);
+
+impl Drop for ScanBatch<'_> {
+    fn drop(&mut self) {
+        let _ = self
+            .0
+            .conn
+            .execute("DROP TABLE IF EXISTS temp.scan_files", params![]);
+    }
+}
+
+impl ScanBatch<'_> {
+    pub(crate) fn add(&self, path: &str, size: i64, mtime: i64) -> Result<()> {
+        if !valid_relative(path) {
+            return Err(DbError::Invalid("Invalid scan path"));
+        }
+        let (dir, file) = path.rsplit_once('/').unwrap_or(("", path));
+        let title = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+        self.0
+            .conn
+            .prepare_cached("INSERT INTO temp.scan_files VALUES(?1,?2,?3,?4,?5,?6)")?
+            .execute(params![path, dir, title, title.to_lowercase(), size, mtime])?;
+        Ok(())
+    }
+
+    pub(crate) fn publish(self) -> Result<()> {
+        let tx = Transaction::new_unchecked(&self.0.conn, TransactionBehavior::Immediate)?;
+        // Keep IDs, history and cached results for absent or excluded files.
+        // A returning path with the same fingerprint needs no decoding.
+        tx.execute(
+            "UPDATE videos SET listed=0 WHERE listed=1 AND rel_path NOT IN (SELECT rel_path FROM temp.scan_files)",
+            params![],
+        )?;
+        tx.execute(
+            "UPDATE videos SET listed=1 WHERE listed=0 AND rel_path IN (SELECT rel_path FROM temp.scan_files)",
+            params![],
+        )?;
+        tx.execute(
+            "INSERT INTO videos(rel_path,rel_dir,title,title_fold,size_bytes,mtime_unix,status,added_at)
+             SELECT rel_path,rel_dir,title,title_fold,size_bytes,mtime_unix,'pending',unixepoch()
+             FROM temp.scan_files WHERE true
+             ON CONFLICT(rel_path) DO UPDATE SET size_bytes=excluded.size_bytes,
+                mtime_unix=excluded.mtime_unix,status='pending',thumb_path=NULL,duration_ms=NULL,error_msg=NULL
+             WHERE videos.size_bytes<>excluded.size_bytes OR videos.mtime_unix<>excluded.mtime_unix",
+            params![],
+        )?;
+        tx.execute(
+            "UPDATE indexer_state SET snapshot_ready=1 WHERE id=1 AND snapshot_ready=0",
+            params![],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
 impl Db {
+    pub(crate) fn begin_scan(&self) -> Result<ScanBatch<'_>> {
+        self.conn.execute(
+            "CREATE TEMP TABLE scan_files(
+                rel_path TEXT NOT NULL UNIQUE, rel_dir TEXT, title TEXT, title_fold TEXT,
+                size_bytes INTEGER, mtime_unix INTEGER)",
+            params![],
+        )?;
+        Ok(ScanBatch(self))
+    }
+
     /// mtime_unix is measured in nanoseconds so that two edits within a second are distinct.
     pub fn upsert_scanned_file(
         &self,
@@ -69,6 +147,9 @@ impl Db {
         }
         let (dir, file) = rel_path.rsplit_once('/').unwrap_or(("", rel_path));
         let title = file.rsplit_once('.').map_or(file, |(name, _)| name);
+        self.conn
+            .prepare_cached("UPDATE videos SET listed=1 WHERE rel_path=?1 AND listed=0")?
+            .execute(params![rel_path])?;
         let id=self.conn.prepare_cached(
             "INSERT INTO videos(rel_path,rel_dir,title,title_fold,size_bytes,mtime_unix,status,added_at)
              VALUES(?1,?2,?3,?4,?5,?6,'pending',unixepoch())
@@ -87,28 +168,27 @@ impl Db {
 
     pub fn query_feed(&self, filter: &FeedQuery) -> Result<Vec<VideoCard>> {
         macro_rules! feed {
-            ($order:literal) => {
+            ($scope:ident, $order:literal) => {
                 concat!(
                     card_sql!(),
-                    filters!(),
+                    filters!($scope),
                     " ORDER BY ",
                     $order,
-                    " LIMIT ?4 OFFSET ?5"
+                    " LIMIT ?3 OFFSET ?4"
                 )
             };
         }
         let mut stmt = self
             .conn
             .prepare_cached(match (filter.continuing, filter.sort) {
-                (true, _) => feed!("p.updated_at DESC,v.id DESC"),
-                (_, Sort::Added) => feed!("v.added_at DESC,v.id DESC"),
-                (_, Sort::Title) => feed!("v.title_fold,v.id"),
+                (true, _) => feed!(history, "p.updated_at DESC,v.id DESC"),
+                (_, Sort::Added) => feed!(feed, "v.added_at DESC,v.id DESC"),
+                (_, Sort::Title) => feed!(feed, "v.title_fold,v.id"),
             })?;
         let rows = stmt.query_map(
             params![
                 filter.rel_dir,
                 pattern(&filter.search),
-                filter.continuing,
                 filter.limit.min(100),
                 filter.offset
             ],
@@ -120,20 +200,26 @@ impl Db {
     pub fn count_feed(&self, filter: &FeedQuery) -> Result<u32> {
         Ok(self
             .conn
-            .prepare_cached(concat!(
-                "SELECT count(*) FROM videos v LEFT JOIN playback_progress p ON p.video_id=v.id",
-                filters!()
-            ))?
-            .query_row(
-                params![filter.rel_dir, pattern(&filter.search), filter.continuing],
-                |r| r.get(0),
-            )?)
+            .prepare_cached(if filter.continuing {
+                concat!(
+                    "SELECT count(*) FROM playback_progress p JOIN videos v ON v.id=p.video_id",
+                    filters!(history)
+                )
+            } else {
+                concat!("SELECT count(*) FROM videos v", filters!(feed))
+            })?
+            .query_row(params![filter.rel_dir, pattern(&filter.search)], |r| {
+                r.get(0)
+            })?)
     }
 
     pub fn video_card(&self, id: i64) -> Result<Option<VideoCard>> {
         Ok(self
             .conn
-            .prepare_cached(concat!(card_sql!(), " WHERE v.id=?1"))?
+            .prepare_cached(concat!(
+                card_sql!(),
+                " WHERE v.id=?1 AND (v.listed=1 OR p.position_ms>0)"
+            ))?
             .query_row(params![id], read_card)
             .optional()?)
     }
@@ -148,7 +234,7 @@ impl Db {
         let mut q = self.conn.prepare_cached(
             "WITH paths(tail) AS (
                 SELECT substr(rel_dir,length(?1)+1) FROM videos
-                WHERE substr(rel_dir,1,length(?1))=?1
+                WHERE listed=1 AND substr(rel_dir,1,length(?1))=?1
                   AND (?2 IS NULL OR title_fold LIKE ?2 ESCAPE '\\')
              ) SELECT substr(tail,1,instr(tail||'/','/')-1) AS child,count(*)
                FROM paths WHERE tail<>'' GROUP BY child",

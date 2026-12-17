@@ -189,12 +189,18 @@ fn run(
         Stdio::null()
     });
     let mut child = cmd.spawn()?;
+    // Short local probes often finish before one 15 ms poll. Back off for
+    // longer decodes while retaining the same cancellation latency and deadline.
+    let mut poll_ms = 4;
     let status = loop {
         match check(start, timeout, cancel).and_then(|_| child.try_wait()) {
             Ok(Some(status)) => break status,
-            Ok(None) => thread::sleep(
-                Duration::from_millis(15).min(timeout.saturating_sub(start.elapsed())),
-            ),
+            Ok(None) => {
+                thread::sleep(
+                    Duration::from_millis(poll_ms).min(timeout.saturating_sub(start.elapsed())),
+                );
+                poll_ms = (poll_ms + 3).min(15);
+            }
             Err(error) => {
                 // Always reap the child, including the race where it has just finished on its own.
                 let _ = child.kill();

@@ -20,8 +20,22 @@ impl Db {
     // A single worker owns the queue. An interrupted job stays pending until its result commits.
     pub fn next_pending_job(&self) -> Result<Option<IndexJob>> {
         Ok(self.conn.prepare_cached(
-            "SELECT id,rel_path,size_bytes,mtime_unix FROM videos WHERE status='pending' ORDER BY id LIMIT 1")?
-            .query_row(params![],|r|Ok(IndexJob{video_id:r.get(0)?,rel_path:r.get(1)?,size_bytes:r.get(2)?,mtime_unix:r.get(3)?})).optional()?)
+            "SELECT id,rel_path,size_bytes,mtime_unix FROM videos WHERE listed=1 AND status='pending' ORDER BY id LIMIT 1")?
+            .query_row(params![],read_job).optional()?)
+    }
+
+    pub(crate) fn pending_job(&self, id: i64) -> Result<Option<IndexJob>> {
+        Ok(self.conn.prepare_cached(
+            "SELECT id,rel_path,size_bytes,mtime_unix FROM videos WHERE id=?1 AND listed=1 AND status='pending'")?
+            .query_row(params![id],read_job).optional()?)
+    }
+
+    pub fn snapshot_ready(&self) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT snapshot_ready FROM indexer_state WHERE id=1",
+            params![],
+            |r| r.get(0),
+        )?)
     }
 
     pub fn finish_job(&self, job: &IndexJob, duration_ms: i64, thumb_path: &str) -> Result<bool> {
@@ -30,7 +44,7 @@ impl Db {
         }
         Ok(self.conn.execute(
             "UPDATE videos SET status='done',duration_ms=?1,thumb_path=?2,error_msg=NULL
-             WHERE id=?3 AND size_bytes=?4 AND mtime_unix=?5 AND status='pending'",
+             WHERE id=?3 AND listed=1 AND size_bytes=?4 AND mtime_unix=?5 AND status='pending'",
             params![
                 duration_ms,
                 thumb_path,
@@ -44,7 +58,7 @@ impl Db {
     pub fn fail_job(&self, job: &IndexJob, error: &str) -> Result<bool> {
         Ok(self.conn.execute(
             "UPDATE videos SET status='failed',error_msg=?1,thumb_path=NULL,duration_ms=NULL
-             WHERE id=?2 AND size_bytes=?3 AND mtime_unix=?4 AND status='pending'",
+             WHERE id=?2 AND listed=1 AND size_bytes=?3 AND mtime_unix=?4 AND status='pending'",
             params![error, job.video_id, job.size_bytes, job.mtime_unix],
         )? == 1)
     }
@@ -52,7 +66,7 @@ impl Db {
     pub fn queue_counts(&self) -> Result<QueueCounts> {
         Ok(self.conn.query_row(
             "SELECT count(*) FILTER(WHERE status='pending'),
-          count(*) FILTER(WHERE status='done'),count(*) FILTER(WHERE status='failed') FROM videos",
+          count(*) FILTER(WHERE status='done'),count(*) FILTER(WHERE status='failed') FROM videos WHERE listed=1",
             params![],
             |r| {
                 Ok(QueueCounts {
@@ -78,4 +92,13 @@ impl Db {
         )?;
         Ok(())
     }
+}
+
+fn read_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<IndexJob> {
+    Ok(IndexJob {
+        video_id: row.get(0)?,
+        rel_path: row.get(1)?,
+        size_bytes: row.get(2)?,
+        mtime_unix: row.get(3)?,
+    })
 }

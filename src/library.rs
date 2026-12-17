@@ -18,15 +18,17 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Preparation {
     Scanning,
-    Previews,
     Ready,
 }
 
 impl Preparation {
-    // Both the committed scan snapshot and an empty worker queue are required.
-    // Pausing, a cached page or an individual preview cannot publish the feed.
-    fn can_publish(self, phase: Phase) -> bool {
-        self == Self::Previews && phase == Phase::Idle
+    // A committed snapshot remains usable offline or during a saved pause.
+    fn show_cache(connected: bool, paused: bool, committed: bool, counts: QueueCounts) -> bool {
+        if connected {
+            paused && committed
+        } else {
+            committed || counts.pending == 0
+        }
     }
 }
 
@@ -159,8 +161,13 @@ impl Library {
                         "Индексация недоступна. Проверьте FFmpeg и другие окна приложения.".into()
                 }
             }
-        } else if self.counts.pending == 0 {
-            // No root yet, or a completed library on a disconnected drive.
+        }
+        if Preparation::show_cache(
+            self.worker.is_some(),
+            self.db.user_paused()?,
+            self.db.snapshot_ready()?,
+            self.counts,
+        ) {
             self.preparation = Preparation::Ready;
             self.load_view(true)?;
         }
@@ -207,12 +214,7 @@ impl Library {
         let text = if state.as_ref().is_some_and(|s| s.player_active) {
             "Индексация приостановлена".into()
         } else if scanning {
-            if paused {
-                "Поиск приостановлен"
-            } else {
-                "Ищем видео"
-            }
-            .into()
+            String::new()
         } else if paused {
             format!("Пауза  ·  {completed} из {total}")
         } else if working {
@@ -330,6 +332,11 @@ impl Library {
                 })?;
                 self.send(move |w| Cards::with(&w, |m| m.insert(view, start, rows, &label)));
             }
+            Request::Prioritize(view, id) if view == self.view => {
+                if let Some(worker) = &self.worker {
+                    worker.prioritize(id);
+                }
+            }
             Request::Refresh(view, id) if view == self.view => {
                 if let Some(row) = self.db.video_card(id)? {
                     let label = self.label();
@@ -351,12 +358,13 @@ impl Library {
                         return Ok(());
                     }
                     IndexEvent::Scanned(counts) => {
-                        self.preparation = Preparation::Previews;
                         if let Some(worker) = &self.worker {
                             let found = worker.state().scanned.min(i32::MAX as u64) as i32;
                             self.send(move |w| w.set_found(found));
                         }
                         self.counts = counts;
+                        self.preparation = Preparation::Ready;
+                        self.load_view(true)?;
                     }
                     IndexEvent::Card(id) if self.preparation == Preparation::Ready => {
                         self.send(move |w| Cards::with(&w, |m| m.refresh(id)));
@@ -367,9 +375,6 @@ impl Library {
                     let phase = worker.state().phase;
                     if phase == Phase::Disconnected {
                         self.mount = Some(VolumeStatus::Disconnected);
-                    } else if self.preparation.can_publish(phase) {
-                        self.preparation = Preparation::Ready;
-                        self.load_view(true)?;
                     }
                 }
                 self.status();
@@ -503,22 +508,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn no_partial_library_even_on_cached_scans_or_pause() {
-        for stage in [Preparation::Scanning, Preparation::Previews] {
-            for phase in [
-                Phase::Scanning,
-                Phase::Indexing,
-                Phase::Paused,
-                Phase::Disconnected,
-                Phase::Faulted,
-                Phase::Stopped,
-            ] {
-                assert!(!stage.can_publish(phase));
-            }
-        }
-        // A fast cached scan can reach Idle before Scanned is received.
-        assert!(!Preparation::Scanning.can_publish(Phase::Idle));
-        assert!(Preparation::Previews.can_publish(Phase::Idle));
-        assert!(!Preparation::Ready.can_publish(Phase::Idle));
+    fn cached_library_requires_a_complete_snapshot_even_if_paused() {
+        let counts = QueueCounts {
+            pending: 11000,
+            ..Default::default()
+        };
+        assert!(!Preparation::show_cache(true, false, false, counts));
+        assert!(!Preparation::show_cache(true, true, false, counts));
+        assert!(!Preparation::show_cache(false, false, false, counts));
+        assert!(Preparation::show_cache(false, false, true, counts));
+        assert!(Preparation::show_cache(true, true, true, counts));
+        assert!(!Preparation::show_cache(true, false, true, counts));
     }
 }

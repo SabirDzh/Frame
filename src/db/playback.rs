@@ -37,7 +37,7 @@ impl Db {
             .conn
             .prepare_cached(
                 "SELECT n.id FROM videos v JOIN videos n ON n.rel_dir=v.rel_dir
-             WHERE v.id=?1 AND (n.title_fold,n.id)>(v.title_fold,v.id)
+             WHERE v.id=?1 AND v.listed=1 AND n.listed=1 AND (n.title_fold,n.id)>(v.title_fold,v.id)
              ORDER BY n.title_fold,n.id LIMIT 1",
             )?
             .query_row(params![video_id], |row| row.get(0))

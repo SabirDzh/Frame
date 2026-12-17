@@ -1,3 +1,4 @@
+mod exclusions;
 pub mod media_tools;
 pub mod worker;
 
@@ -42,6 +43,40 @@ fn allowed(path: &Path) -> bool {
                 .iter()
                 .any(|a| ext.eq_ignore_ascii_case(a))
         })
+}
+
+// .ts is also TypeScript. Inspect only this ambiguous extension, after the
+// containment and reparse-point checks. Sync offsets allow M2TS prefixes.
+fn transport_stream(path: &Path) -> io::Result<bool> {
+    use std::io::Read;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        const O_NOFOLLOW: i32 = 0x100;
+        const O_NONBLOCK: i32 = 0x4;
+        options.custom_flags(O_NOFOLLOW | O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let mut file = options.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || is_link(&meta) {
+        return Ok(false);
+    }
+    let mut buf = [0; 4096];
+    let len = file.read(&mut buf)?;
+    let bytes = &buf[..len];
+    Ok([188, 192, 204].into_iter().any(|stride| {
+        bytes
+            .windows(2 * stride + 1)
+            .any(|p| p[0] == 0x47 && p[stride] == 0x47 && p[stride * 2] == 0x47)
+    }))
 }
 
 fn canonical_entry(root: &Path, path: &Path) -> io::Result<(PathBuf, fs::Metadata)> {
@@ -96,6 +131,16 @@ fn scan(
     if !root.is_dir() || exclude.is_some_and(|data| root.starts_with(data)) {
         return Err(io::Error::other("Invalid source directory"));
     }
+    let original = crate::volume::inspect_volume(&root)?;
+    if let Some(saved) = db.library_root().map_err(db_error)?
+        && (!original
+            .volume_guid
+            .eq_ignore_ascii_case(&saved.volume_guid)
+            || original.serial_number != saved.volume_serial)
+    {
+        return Err(io::Error::other("Library volume changed before scanning"));
+    }
+    let batch = db.begin_scan().map_err(db_error)?;
     let mut pending = vec![root.clone()];
     let mut seen = HashSet::new();
     let mut stats = ScanStats::default();
@@ -103,6 +148,15 @@ fn scan(
         checkpoint(stats.matched)?;
         let entries = (|| {
             let (dir, metadata) = canonical_entry(&root, &dir)?;
+            if exclude.is_some_and(|data| dir.starts_with(data))
+                || (dir != root
+                    && dir
+                        .join(".nomedia")
+                        .symlink_metadata()
+                        .is_ok_and(|m| m.is_file() && !is_link(&m)))
+            {
+                return Err(io::Error::other("Excluded directory"));
+            }
             let id = dir_id(&dir, &metadata)?;
             if !seen.insert(id) {
                 return Err(io::Error::other("Repeated directory"));
@@ -118,21 +172,41 @@ fn scan(
             }
         };
         stats.directories += 1;
-        for entry in entries {
-            checkpoint(stats.matched)?;
-            let result = entry.and_then(|e| canonical_entry(&root, &e.path()));
-            let Ok((path, metadata)) = result else {
+        for (index, entry) in entries.enumerate() {
+            if index % 64 == 0 {
+                checkpoint(stats.matched)?;
+            }
+            let Ok((path, kind)) = entry.and_then(|e| Ok((e.path(), e.file_type()?))) else {
                 stats.skipped += 1;
                 continue;
             };
-            if exclude.is_some_and(|data| path.starts_with(data)) {
+            // Only descend into canonical, local directories (checked on pop).
+            if kind.is_dir() {
+                if !exclusions::skip_dir(&path) {
+                    pending.push(path);
+                }
                 continue;
             }
-            if metadata.is_dir() {
-                pending.push(path);
+            if kind.is_symlink() {
+                stats.skipped += 1;
                 continue;
             }
-            if !allowed(&path) {
+            if !kind.is_file() || !allowed(&path) {
+                continue;
+            }
+            checkpoint(stats.matched)?;
+            let Ok((path, metadata)) = canonical_entry(&root, &path) else {
+                stats.skipped += 1;
+                continue;
+            };
+            if !metadata.is_file()
+                || exclude.is_some_and(|data| path.starts_with(data))
+                || (path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("ts"))
+                    && !transport_stream(&path).unwrap_or(false))
+            {
+                stats.skipped += 1;
                 continue;
             }
             let rel = path
@@ -152,12 +226,15 @@ fn scan(
                 stats.skipped += 1;
                 continue;
             }
-            db.upsert_scanned_file(name, size, mtime)
-                .map_err(db_error)?;
+            batch.add(name, size, mtime).map_err(db_error)?;
             stats.matched += 1;
         }
     }
     checkpoint(stats.matched)?;
+    if !root.is_dir() || crate::volume::inspect_volume(&root)? != original {
+        return Err(io::Error::other("Library volume changed while scanning"));
+    }
+    batch.publish().map_err(db_error)?;
     Ok(stats)
 }
 

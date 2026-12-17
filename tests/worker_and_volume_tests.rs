@@ -151,6 +151,38 @@ fn wait_phase(ctrl: &IndexerController, phase: Phase) {
 }
 
 #[test]
+fn prioritizes_visible_pending_video_and_rejects_typescript() {
+    use local_video_library::scanner::{scan_directory, worker::IndexEvent};
+    let temp = Temp::new();
+    let (source, paths, db) = new_library(&temp);
+    fixture(&source.join("first.mp4"), false);
+    fixture(&source.join("stream.ts"), false);
+    fs::write(source.join("source.ts"), "const source: number = 42;").unwrap();
+    let stats = scan_directory(&source, &db).unwrap();
+    assert_eq!(stats.matched, 2);
+    let visible = db.query_feed(&FeedQuery::default()).unwrap()[0].id;
+    assert_ne!(visible, db.next_pending_job().unwrap().unwrap().video_id);
+    db.set_user_paused(true).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let ctrl = IndexerController::start_notifying(paths, tools(), move |event| {
+        if let IndexEvent::Card(id) = event {
+            let _ = tx.send(id);
+        }
+    })
+    .unwrap();
+    wait_phase(&ctrl, Phase::Paused);
+    ctrl.prioritize(visible);
+    ctrl.prioritize(visible);
+    ctrl.prioritize(i64::MAX);
+    ctrl.resume_user();
+    assert_eq!(rx.recv_timeout(Duration::from_secs(30)).unwrap(), visible);
+    wait_phase(&ctrl, Phase::Idle);
+    assert_eq!(db.queue_counts().unwrap().done, 2);
+    assert_eq!(db.count_feed(&FeedQuery::default()).unwrap(), 2);
+    ctrl.shutdown();
+}
+
+#[test]
 fn worker_pause_persists_and_player_does_not_override_user_pause() {
     let tmp = Temp::new();
     let (source, paths, db) = new_library(&tmp);
@@ -522,11 +554,14 @@ fn index_events_follow_commits_and_no_refresh_is_sent_for_cached_files() {
             match event {
                 IndexEvent::Progress(n) => {
                     assert!(!seen && n > found && n <= 2);
-                    assert!(u64::from(db.count_feed(&FeedQuery::default()).unwrap()) >= n);
+                    let count = db.count_feed(&FeedQuery::default()).unwrap();
+                    assert!(count == 0 || count == 2, "partial snapshot published");
                     found = n;
                 }
                 IndexEvent::Scanned(counts) => {
                     assert!(found > 0, "missing live file count");
+                    assert_eq!(db.count_feed(&FeedQuery::default()).unwrap(), 2);
+                    assert!(db.snapshot_ready().unwrap());
                     assert_eq!(counts.pending, if round == 0 { 2 } else { 0 });
                     seen = true;
                 }

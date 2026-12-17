@@ -95,6 +95,85 @@ use local_video_library::scanner::{ALLOWED_EXTENSIONS, scan_directory};
 use std::fs;
 
 #[test]
+fn scanner_filters_source_code_and_system_metadata_without_hiding_user_movies() {
+    let temp = Temp::new();
+    let root = temp.path().join("media");
+    for dir in [
+        "node_modules/src",
+        ".git/objects",
+        "$RECYCLE.BIN",
+        "System Volume Information",
+        ".Spotlight-V100",
+        ".Trashes",
+        "tests",
+        "Кино/Windows",
+        "Кино/System",
+        "Кино/Application Support",
+        "Кино/Downloads",
+        "Кино/node_modules2",
+    ] {
+        fs::create_dir_all(root.join(dir)).unwrap();
+        fs::write(root.join(dir).join("clip.mp4"), b"broken").unwrap();
+    }
+    fs::write(root.join("tests/.nomedia"), b"").unwrap();
+    fs::write(
+        root.join("source.ts"),
+        "export const title: string = 'Кино';",
+    )
+    .unwrap();
+    fs::write(root.join("index.d.ts"), "declare function play(): void;").unwrap();
+    for packet in [188, 192, 204] {
+        let mut bytes = vec![0; packet * 5];
+        for chunk in bytes.chunks_mut(packet) {
+            chunk[if packet == 192 { 4 } else { 0 }] = 0x47;
+        }
+        fs::write(root.join(format!("stream-{packet}.TS")), bytes).unwrap();
+    }
+    let db = Db::open(&temp.path().join("db.sqlite")).unwrap();
+    assert_eq!(scan_directory(&root, &db).unwrap().matched, 8);
+    let rows = db.query_feed(&FeedQuery::default()).unwrap();
+    assert_eq!(rows.len(), 8);
+    assert!(
+        rows.iter()
+            .all(|v| v.rel_path.starts_with("Кино/") || v.rel_path.starts_with("stream-"))
+    );
+}
+
+#[test]
+fn completed_scan_reconciles_old_queue_and_keeps_history_and_thumbnail_identity() {
+    let temp = Temp::new();
+    let dir = temp.path().join("media");
+    fs::create_dir_all(dir.join("fixtures")).unwrap();
+    fs::write(dir.join("fixtures/watch.mp4"), b"video").unwrap();
+    let db = Db::open(&temp.path().join("db.sqlite")).unwrap();
+    scan_directory(&dir, &db).unwrap();
+    let job = db.next_pending_job().unwrap().unwrap();
+    db.finish_job(&job, 5000, "1.jpg").unwrap();
+    db.save_position(job.video_id, 1250).unwrap();
+    db.upsert_scanned_file("node_modules/t.ts", 4, 1).unwrap();
+    db.upsert_scanned_file("missing/old.mp4", 4, 1).unwrap();
+    let marker = dir.join("fixtures/.nomedia");
+    fs::write(&marker, b"").unwrap();
+    assert_eq!(scan_directory(&dir, &db).unwrap().matched, 0);
+    assert_eq!(db.count_feed(&FeedQuery::default()).unwrap(), 0);
+    assert!(db.next_pending_job().unwrap().is_none());
+    assert!(db.child_folders("", "").unwrap().is_empty());
+    assert_eq!(db.position(job.video_id).unwrap(), Some(1250));
+    let history = FeedQuery {
+        continuing: true,
+        ..FeedQuery::default()
+    };
+    assert_eq!(db.count_feed(&history).unwrap(), 1);
+    assert_eq!(db.query_feed(&history).unwrap()[0].id, job.video_id);
+    fs::remove_file(marker).unwrap();
+    scan_directory(&dir, &db).unwrap();
+    assert_eq!(db.queue_counts().unwrap().done, 1);
+    let card = db.video_card(job.video_id).unwrap().unwrap();
+    assert_eq!(card.thumb_path.as_deref(), Some("1.jpg"));
+    assert_eq!(card.position_ms, Some(1250));
+}
+
+#[test]
 fn scanner_matches_only_nine_extensions_and_distinct_hardlink_names() {
     let dir = Temp::new();
     let root = dir.path().join("source");
@@ -104,7 +183,12 @@ fn scanner_matches_only_nine_extensions_and_distinct_hardlink_names() {
         "mp4", "MKV", "avi", "MoV", "webm", "wmv", "flv", "m4v", "ts", "txt", "m3u", "pls", "xspf",
         "exe", "mp4.exe",
     ] {
-        fs::write(nested.join(format!("Иван.{suffix}")), b"file").unwrap();
+        let bytes: &[u8] = if suffix == "ts" {
+            &[0x47; 564]
+        } else {
+            b"file"
+        };
+        fs::write(nested.join(format!("Иван.{suffix}")), bytes).unwrap();
     }
     fs::hard_link(nested.join("Иван.mp4"), root.join("copy.MP4")).unwrap();
     let db = Db::open(&dir.path().join("db.sqlite")).unwrap();

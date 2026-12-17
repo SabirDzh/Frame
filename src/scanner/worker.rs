@@ -9,6 +9,7 @@ use crate::{
     volume::{self, SavedLibraryRoot, VolumeStatus},
 };
 use std::{
+    collections::VecDeque,
     fs,
     io::{self, Write},
     path::Path,
@@ -31,7 +32,7 @@ pub enum Phase {
 #[derive(Clone, Copy, Debug)]
 pub enum IndexEvent {
     State,
-    /// Committed matches in the current walk. The total is still unknown.
+    /// Discovered matches in the current walk. The total is still unknown.
     Progress(u64),
     Scanned(crate::db::QueueCounts),
     Card(i64),
@@ -52,6 +53,7 @@ struct Control {
     stop: bool,
     scan_requested: bool,
     persist_pause: bool,
+    preferred: VecDeque<i64>,
 }
 struct Shared {
     control: Mutex<Control>,
@@ -62,6 +64,18 @@ impl Shared {
     fn lock(&self) -> MutexGuard<'_, Control> {
         self.control.lock().unwrap_or_else(|e| e.into_inner())
     }
+    fn next_job(&self, db: &Db) -> io::Result<Option<IndexJob>> {
+        // Release the control lock before any SQLite access.
+        loop {
+            let Some(id) = self.lock().preferred.pop_front() else {
+                return db.next_pending_job().map_err(db_error);
+            };
+            if let Some(job) = db.pending_job(id).map_err(db_error)? {
+                return Ok(Some(job));
+            }
+        }
+    }
+
     fn interrupt(&self) -> bool {
         let c = self.lock();
         c.stop || c.state.user_paused || c.state.player_active
@@ -157,6 +171,7 @@ impl IndexerController {
                 stop: false,
                 scan_requested: true,
                 persist_pause: false,
+                preferred: VecDeque::new(),
             }),
             changed: Condvar::new(),
             notify: Box::new(notify),
@@ -195,6 +210,26 @@ impl IndexerController {
     pub fn state(&self) -> IndexerState {
         self.shared.lock().state.clone()
     }
+    /// Keep visible cards in display order, dropping old hints on fast scroll. The database is
+    /// authoritative, so hints cannot revive failed jobs or wake an idle scan.
+    pub fn prioritize(&self, id: i64) {
+        let mut c = self.shared.lock();
+        if !c.stop
+            && matches!(
+                c.state.phase,
+                Phase::Indexing | Phase::Scanning | Phase::Paused
+            )
+        {
+            if c.preferred.contains(&id) {
+                return;
+            }
+            if c.preferred.len() >= 32 {
+                c.preferred.pop_front();
+            }
+            c.preferred.push_back(id);
+        }
+    }
+
     pub fn pause_user(&self) {
         self.set_pause(true);
     }
@@ -275,11 +310,14 @@ fn background_priority() -> io::Result<()> {
 #[cfg(target_os = "macos")]
 fn background_priority() -> io::Result<()> {
     unsafe extern "C" {
-        fn setpriority(which: i32, who: u32, prio: i32) -> i32;
+        fn pthread_set_qos_class_self_np(class: u32, relative_priority: i32) -> i32;
     }
-    // PRIO_DARWIN_THREAD / PRIO_DARWIN_BG affects only this thread.
-    if unsafe { setpriority(3, 0, 0x1000) } != 0 {
-        return Err(io::Error::last_os_error());
+    // sys/qos.h: user-visible work below default priority. Avoid the severe
+    // disk throttling of maintenance tasks. Children still run at nice +10.
+    const QOS_CLASS_UTILITY: u32 = 0x11;
+    let err = unsafe { pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0) };
+    if err != 0 {
+        return Err(io::Error::from_raw_os_error(err));
     }
     Ok(())
 }
@@ -328,7 +366,7 @@ fn run(shared: &Shared, db: &Db, paths: &AppPaths, tools: &MediaTools) -> io::Re
         (shared.notify)(IndexEvent::Scanned(db.queue_counts().map_err(db_error)?));
         loop {
             shared.ready(db, Some(Phase::Indexing))?;
-            let Some(job) = db.next_pending_job().map_err(db_error)? else {
+            let Some(job) = shared.next_job(db)? else {
                 shared.lock().state.phase = Phase::Idle;
                 break;
             };
