@@ -97,6 +97,7 @@ jobs:
           export LVL_TEST_TOOLS="$app/Contents/Helpers"
           export LVL_TEST_VLC="$app/Contents/Frameworks"
           export FRAME_VLC_CACHE="$app/Contents/Resources/plugins.dat"
+          export FRAME_TEST_ARCHIVE="$PWD/dist/$PACKAGE.zip"
           cargo test --frozen -- --test-threads=1
 
       - name: Test and package Windows
@@ -118,10 +119,11 @@ jobs:
           }
           $env:LVL_TEST_TOOLS = "$stage\tools"
           $env:LVL_TEST_VLC = $stage
-          cargo test --frozen -- --test-threads=1
           cargo build --frozen --release
           Copy-Item target\release\local-video-library.exe "$stage\Frame.exe"
           Compress-Archive -Path $stage -DestinationPath "dist\$env:PACKAGE.zip"
+          $env:FRAME_TEST_ARCHIVE = (Resolve-Path "dist\$env:PACKAGE.zip").Path
+          cargo test --frozen -- --test-threads=1
 
       - name: Record archive digest
         shell: bash

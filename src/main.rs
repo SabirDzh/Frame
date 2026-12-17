@@ -65,6 +65,9 @@ fn isolate_vlc_plugins() -> std::io::Result<()> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if updates::bootstrap()? {
+        return Ok(());
+    }
     isolate_vlc_plugins()?;
     let paths = AppPaths::resolve()?;
     // Let AppKit keep the traffic lights, dragging, and native fullscreen.
@@ -133,11 +136,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .name("library-views".into())
         .spawn(move || library.run(rx))?;
     let _events = volume_events::listen(tx.clone());
-    updates::bind(&window);
+    let updater = updates::bind(&window);
     let result = window.run();
     let _ = tx.send(Request::Quit);
     service.join().map_err(|_| "Library thread panicked")?;
     result?;
+    updater.shutdown()?;
     Ok(())
 }
 #[cfg(test)]
@@ -242,6 +246,24 @@ mod tests {
         assert!(ui.get_checking_updates());
         click(915., 217.); // A second click while busy is ignored.
         assert!(!ui.get_paused());
+        ui.set_checking_updates(false);
+        ui.set_new_version("2.0.0".into());
+        ui.set_update_status("Доступно обновление 2.0.0".into());
+        let installed = Rc::new(std::cell::Cell::new(0));
+        let actions = installed.clone();
+        let weak = ui.as_weak();
+        ui.on_install_update(move || {
+            actions.set(actions.get() + 1);
+            weak.unwrap().set_installing(true);
+        });
+        click(1090., 270.);
+        assert_eq!(installed.get(), 1);
+        click(1090., 270.);
+        click(620., 300.);
+        assert_eq!(installed.get(), 1);
+        assert!(ui.get_updates_open());
+        ui.set_installing(false);
+        ui.set_new_version("".into());
         click(620., 300.);
         assert!(!ui.get_updates_open());
         window.set_size(LogicalSize::new(760., 520.));

@@ -5,10 +5,12 @@ export component UpdatePanel inherits Rectangle {
     in property <string> latest;
     in property <string> status;
     in property <bool> checking;
-    private property <bool> open-error;
+    in property <bool> installing;
+    in property <int> progress;
+    callback install();
     callback dismiss();
     callback check();
-    width: 364px; height: 172px; border-radius: 18px;
+    width: 364px; height: root.latest == "" ? 172px : 224px; border-radius: 18px;
     border-width: 1px; border-color: Theme.line; background: #1c1c1c;
     drop-shadow-color: #00000064; drop-shadow-blur: 20px; drop-shadow-offset-y: 5px;
     TouchArea {} // Keep clicks on the panel from reaching the library.
@@ -16,7 +18,7 @@ export component UpdatePanel inherits Rectangle {
         x: 20px; y: 18px; height: 24px; text: "Обновления";
         font-size: 18px; font-weight: 700; color: Theme.fg;
     }
-    Rectangle {
+    if !root.installing: Rectangle {
         x: parent.width - 46px; y: 12px; height: 34px; width: 34px; border-radius: 17px;
         background: close-hit.has-hover ? Theme.hover : transparent;
         accessible-role: button; accessible-label: "Закрыть";
@@ -29,20 +31,40 @@ export component UpdatePanel inherits Rectangle {
         text: "Установлена версия " + root.installed;
     }
     Text {
-        x: 20px; y: 75px; width: parent.width - 40px; height: 20px;
-        font-size: 14px; color: Theme.fg; overflow: elide;
-        text: root.checking ? "Проверяем GitHub…" : root.open-error ? "Не удалось открыть браузер"
-            : root.status;
+        x: 20px; y: 75px; width: parent.width - 40px;
+        height: 38px; wrap: word-wrap;
+        font-size: 14px; color: Theme.fg; overflow: elide; vertical-alignment: top;
+        text: root.checking ? "Проверяем GitHub…" : root.status;
     }
-    Action {
-        x: 20px; y: 112px; width: 150px; height: 39px;
+    if root.latest != "" && !root.installing: Text {
+        x: 20px; y: 116px; width: parent.width - 40px; height: 36px;
+        wrap: word-wrap; font-size: 13px; color: Theme.muted;
+        text: "Frame установит обновление и перезапустится. Библиотека и история сохранятся.";
+    }
+    if root.installing: Rectangle {
+        x: 20px; y: 123px; height: 5px; width: parent.width - 40px;
+        background: #414141; border-radius: 3px;
+        accessible-role: progress-indicator; accessible-value: root.progress;
+        Rectangle {
+            x: 0px; height: parent.height; width: parent.width * root.progress / 100;
+            background: Theme.accent; border-radius: 3px;
+            animate width { duration: 110ms; }
+        }
+        Text {
+            x: 0px; y: 22px; width: parent.width; height: 45px; font-size: 13px;
+            color: Theme.muted; wrap: word-wrap;
+            text: "После проверки Frame автоматически перезапустится.";
+        }
+    }
+    if !root.installing: Action {
+        x: 20px; y: root.height - 60px; width: 150px; height: 39px;
         usable: !root.checking; icon: @image-url("icons/update.svg");
         label: "Проверить"; primary: root.latest == "";
-        activated => { root.open-error = false; root.check(); }
+        activated => { root.check(); }
     }
-    if root.latest != "": Action {
-        x: parent.width - self.width - 20px; y: 112px; width: 164px; height: 39px;
-        primary: true; label: "Открыть релиз"; has-icon: false;
-        activated => { root.open-error = !Platform.open-url("https://github.com/SabirDzh/Frame/releases/latest"); }
+    if root.latest != "" && !root.installing: Action {
+        x: parent.width - self.width - 20px; y: root.height - 60px; width: 164px; height: 39px;
+        primary: true; label: "Обновить"; has-icon: false; usable: !root.checking;
+        activated => { root.install(); }
     }
 }

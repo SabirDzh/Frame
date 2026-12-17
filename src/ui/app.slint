@@ -46,6 +46,10 @@ export component AppWindow inherits Window {
     in property <bool> checking-updates;
     out property <bool> updates-open;
     callback check-updates();
+    callback install-update();
+    in property <bool> installing;
+    in property <int> update-progress;
+    public function show-update-result() { self.updates-open = true; }
     in property <[string]> choices;
     in property <string> location;
     in property <string> choose-error;
@@ -69,7 +73,7 @@ export component AppWindow inherits Window {
     private property <bool> nested: section == 1 && directory != "";
     private property <bool> warning: offline || problem != "";
     changed warning => { if root.warning { root.sorting = false; } }
-    changed loading => { if root.loading { root.sorting = false; root.updates-open = false; surface.focus(); } }
+    changed loading => { if root.loading { root.sorting = false; if !root.installing { root.updates-open = false; } surface.focus(); } }
     private property <length> margin: self.width >= 1000px ? 34px : 24px;
     private property <length> body-width: self.width - 2*margin;
     callback query(int, string, string, bool);
@@ -169,6 +173,7 @@ export component AppWindow inherits Window {
     surface := FocusScope {
         key-pressed(event) => {
             if event.text == Key.Escape {
+                if root.installing { return accept; }
                 root.updates-open = false;
                 root.choosing = false;
                 root.sorting = false;
@@ -395,11 +400,13 @@ export component AppWindow inherits Window {
         }
     }
     if root.updates-open: Rectangle {
-        TouchArea { clicked => { root.updates-open = false; } }
+        TouchArea { clicked => { if !root.installing { root.updates-open = false; } } }
         UpdatePanel {
             x: parent.width - root.margin - self.width; y: root.header-offset + 72px;
             installed: root.app-version; latest: root.new-version;
             status: root.update-status; checking: root.checking-updates;
+            installing: root.installing; progress: root.update-progress;
+            install => { root.install-update(); }
             dismiss => { root.updates-open = false; }
             check => { root.check-updates(); }
         }
