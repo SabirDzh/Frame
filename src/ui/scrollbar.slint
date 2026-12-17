@@ -1,0 +1,51 @@
+import { Theme } from "common.slint";
+
+// Keep the hit area fixed so hovering never changes the list layout.
+export component Scrollbar inherits Rectangle {
+    in property <length> extent;
+    in property <length> viewport;
+    in-out property <length> offset;
+    private property <length> limit: max(0px, extent - viewport);
+    private property <length> travel: max(0px, self.height - thumb.height);
+    private property <bool> engaged: hit.has-hover || hit.pressed;
+    width: 16px;
+    visible: limit > 0px && viewport > 0px && self.height > 0px;
+
+    Rectangle {
+        width: 8px; border-radius: 4px;
+        background: root.engaged ? #ffffff0f : transparent;
+        animate background { duration: Theme.quick; }
+    }
+    thumb := Rectangle {
+        width: root.engaged ? 8px : 5px;
+        height: min(root.height, max(32px, root.height * (root.viewport / max(1px, root.extent))));
+        y: root.travel * clamp(-root.offset / max(root.limit, 1px), 0, 1);
+        border-radius: self.width / 2;
+        background: hit.pressed ? Theme.fg : hit.has-hover ? #bdbdbd : Theme.scroll-thumb;
+        animate width, background { duration: Theme.quick; easing: ease-out; }
+    }
+    hit := TouchArea {
+        private property <float> anchor;
+        function scroll-to-pointer() {
+            if root.travel > 0px {
+                root.offset = -root.limit * clamp((self.mouse-y - self.anchor * thumb.height) / root.travel, 0, 1);
+            }
+        }
+        pointer-event(event) => {
+            if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                // Preserve the grab point when the virtualized list adjusts its extent.
+                self.anchor = self.mouse-y >= thumb.y && self.mouse-y <= thumb.y + thumb.height
+                    ? (self.mouse-y - thumb.y) / max(1px, thumb.height) : 0.5;
+                self.scroll-to-pointer();
+            }
+        }
+        moved => { if self.pressed { self.scroll-to-pointer(); } }
+        scroll-event(event) => {
+            if event.delta-y != 0px {
+                root.offset = clamp(root.offset + event.delta-y, -root.limit, 0px);
+                return accept;
+            }
+            return reject;
+        }
+    }
+}

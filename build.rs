@@ -8,20 +8,20 @@ fn main() {
 }
 
 fn windows_resources() {
-    println!("cargo:rerun-if-changed=assets/Kadr.ico");
-    println!("cargo:rerun-if-changed=assets/Kadr.rc");
+    println!("cargo:rerun-if-changed=assets/Frame.ico");
+    println!("cargo:rerun-if-changed=assets/Frame.rc");
     println!("cargo:rerun-if-env-changed=WINDRES");
     let msvc = env::var("CARGO_CFG_TARGET_ENV").unwrap() == "msvc";
     let output = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join(if msvc {
-        "Kadr.res"
+        "Frame.res"
     } else {
-        "Kadr.o"
+        "Frame.o"
     });
     let mut compiler = if msvc {
         let mut rc = Command::new("rc.exe");
         rc.args(["/nologo", "/fo"])
             .arg(&output)
-            .arg("assets/Kadr.rc");
+            .arg("assets/Frame.rc");
         rc
     } else {
         let name = if env::var("HOST") == env::var("TARGET") {
@@ -36,7 +36,7 @@ fn windows_resources() {
             "-O",
             "coff",
             "-i",
-            "assets/Kadr.rc",
+            "assets/Frame.rc",
             "-o",
         ])
         .arg(&output);
@@ -45,6 +45,6 @@ fn windows_resources() {
     let status = compiler
         .status()
         .expect("Windows resource compiler required (rc.exe or windres)");
-    assert!(status.success(), "failed to compile assets/Kadr.rc");
+    assert!(status.success(), "failed to compile assets/Frame.rc");
     println!("cargo:rustc-link-arg-bins={}", output.display());
 }

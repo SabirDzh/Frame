@@ -15,6 +15,21 @@ use std::{
 };
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Preparation {
+    Scanning,
+    Previews,
+    Ready,
+}
+
+impl Preparation {
+    // Both the committed scan snapshot and an empty worker queue are required.
+    // Pausing, a cached page or an individual preview cannot publish the feed.
+    fn can_publish(self, phase: Phase) -> bool {
+        self == Self::Previews && phase == Phase::Idle
+    }
+}
+
 pub struct Library {
     ui: Weak<AppWindow>,
     tx: Sender<Request>,
@@ -28,7 +43,7 @@ pub struct Library {
     view: u64,
     query: FeedQuery,
     counts: QueueCounts,
-    scanning: bool,
+    preparation: Preparation,
     // Transient only. A changed mount point invalidates a running scanner,
     // even if removal and arrival are delivered in the same event batch.
     mount: Option<VolumeStatus>,
@@ -54,7 +69,7 @@ impl Library {
             view: 0,
             query: FeedQuery::default(),
             counts: QueueCounts::default(),
-            scanning: false,
+            preparation: Preparation::Ready,
             mount: None,
             problem: String::new(),
         })
@@ -103,22 +118,32 @@ impl Library {
         self.db = db;
         self.root = Some(saved);
         self.query = FeedQuery::default();
-        self.send(|w| w.invoke_selected());
+        self.send(|w| {
+            w.set_loading(true);
+            w.invoke_selected();
+        });
         self.start()
     }
 
     fn start(&mut self) -> Result<()> {
         self.session += 1;
-        self.scanning = true;
+        self.preparation = Preparation::Scanning;
+        // Invalidate queued page/preview replies from the previous library.
+        self.view += 1;
+        let view = self.view;
+        self.send(move |w| {
+            w.set_loading(true);
+            w.set_working(false);
+            w.set_found(0);
+            w.set_folders(Default::default());
+            w.set_crumbs(Default::default());
+            Cards::with(&w, |m| m.reset(view, 0));
+        });
         self.problem.clear();
         self.counts = self.db.queue_counts()?;
         self.mount = self.root.as_ref().map(volume::resolve_root_path);
         let label = self.label();
-        self.send(move |w| {
-            w.set_source_name(label.into());
-            w.set_found(0);
-        });
-        self.load_view(true)?;
+        self.send(move |w| w.set_source_name(label.into()));
         if matches!(self.mount, Some(VolumeStatus::Available(_))) {
             let tx = self.tx.clone();
             let session = self.session;
@@ -134,6 +159,10 @@ impl Library {
                         "Индексация недоступна. Проверьте FFmpeg и другие окна приложения.".into()
                 }
             }
+        } else if self.counts.pending == 0 {
+            // No root yet, or a completed library on a disconnected drive.
+            self.preparation = Preparation::Ready;
+            self.load_view(true)?;
         }
         self.status();
         Ok(())
@@ -163,7 +192,7 @@ impl Library {
         let phase = state.as_ref().map_or(Phase::Idle, |s| s.phase);
         let paused = state.as_ref().is_some_and(|s| s.user_paused);
         let working = matches!(phase, Phase::Scanning | Phase::Indexing | Phase::Paused) || paused;
-        let scanning = working && self.scanning;
+        let scanning = working && self.preparation == Preparation::Scanning;
         let completed = self.counts.done
             + self.counts.failed
             + state
@@ -214,6 +243,9 @@ impl Library {
     }
 
     fn load_view(&mut self, rewind: bool) -> Result<()> {
+        if self.preparation != Preparation::Ready {
+            return Ok(());
+        }
         let label = self.label();
         let count = self.db.count_feed(&self.query)?;
         let mut crumbs = vec![(label, String::new())];
@@ -319,31 +351,25 @@ impl Library {
                         return Ok(());
                     }
                     IndexEvent::Scanned(counts) => {
-                        self.scanning = false;
+                        self.preparation = Preparation::Previews;
                         if let Some(worker) = &self.worker {
                             let found = worker.state().scanned.min(i32::MAX as u64) as i32;
                             self.send(move |w| w.set_found(found));
                         }
                         self.counts = counts;
-                        self.load_view(false)?;
                     }
-                    IndexEvent::Card(id) => self.send(move |w| Cards::with(&w, |m| m.refresh(id))),
-                    IndexEvent::State => {
-                        if let Some(worker) = &self.worker {
-                            let state = worker.state();
-                            match state.phase {
-                                Phase::Disconnected => {
-                                    self.mount = Some(VolumeStatus::Disconnected)
-                                }
-                                Phase::Paused
-                                    if !state.player_active && self.counts.pending == 0 =>
-                                {
-                                    self.counts = self.db.queue_counts()?;
-                                    self.load_view(false)?;
-                                }
-                                _ => {}
-                            }
-                        }
+                    IndexEvent::Card(id) if self.preparation == Preparation::Ready => {
+                        self.send(move |w| Cards::with(&w, |m| m.refresh(id)));
+                    }
+                    IndexEvent::Card(_) | IndexEvent::State => {}
+                }
+                if let Some(worker) = &self.worker {
+                    let phase = worker.state().phase;
+                    if phase == Phase::Disconnected {
+                        self.mount = Some(VolumeStatus::Disconnected);
+                    } else if self.preparation.can_publish(phase) {
+                        self.preparation = Preparation::Ready;
+                        self.load_view(true)?;
                     }
                 }
                 self.status();
@@ -384,7 +410,11 @@ impl Library {
     ) -> Result<()> {
         use super::{PlayerAction, playback::Advance};
         let advance = match msg {
-            Some(Request::Play(id)) if !playback.visible() => Advance::Play(id),
+            Some(Request::Play(id))
+                if !playback.visible() && self.preparation == Preparation::Ready =>
+            {
+                Advance::Play(id)
+            }
             Some(Request::Control(PlayerAction::Back, _)) => Advance::Close,
             Some(Request::Control(op, value)) => playback
                 .command(&self.db, op, value)?
@@ -465,5 +495,30 @@ impl Library {
             }
         }
         self.worker.take();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_partial_library_even_on_cached_scans_or_pause() {
+        for stage in [Preparation::Scanning, Preparation::Previews] {
+            for phase in [
+                Phase::Scanning,
+                Phase::Indexing,
+                Phase::Paused,
+                Phase::Disconnected,
+                Phase::Faulted,
+                Phase::Stopped,
+            ] {
+                assert!(!stage.can_publish(phase));
+            }
+        }
+        // A fast cached scan can reach Idle before Scanned is received.
+        assert!(!Preparation::Scanning.can_publish(Phase::Idle));
+        assert!(Preparation::Previews.can_publish(Phase::Idle));
+        assert!(!Preparation::Ready.can_publish(Phase::Idle));
     }
 }

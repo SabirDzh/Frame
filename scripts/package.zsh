@@ -5,7 +5,7 @@ set -eu -o pipefail
 out=${1:?output directory}
 notices=${2:?license directory with FFmpeg and VideoLAN subdirectories}
 mkdir -p "$out" target
-stage=$(mktemp -d "$PWD/target/Kadr.XXXXXX")
+stage=$(mktemp -d "$PWD/target/Frame.XXXXXX")
 echo "Packaging in $stage"
 for group in FFmpeg VideoLAN; do test -f "$notices/$group/README.txt"; done
 
@@ -22,13 +22,13 @@ copy_slice() {
 for arch in arm64 x86_64; do
     binary="target/${arch/arm64/aarch64}-apple-darwin/release/local-video-library"
     if [[ $(uname -m) == "$arch" ]]; then binary=target/release/local-video-library; fi
-    app="$stage/$arch/Кадр.app"
+    app="$stage/$arch/Frame.app"
     contents="$app/Contents"
     mkdir -p "$contents"/{MacOS,Helpers,Frameworks/vlc/plugins,Resources}
     cp assets/Info.plist "$contents/"
-    cp assets/Kadr.icns "$contents/Resources/"
+    cp assets/Frame.icns "$contents/Resources/"
     cp -R "$notices/FFmpeg" "$notices/VideoLAN" "$contents/Resources/"
-    copy_slice "$binary" "$contents/MacOS/Кадр" "$arch"
+    copy_slice "$binary" "$contents/MacOS/Frame" "$arch"
     for helper in ffmpeg ffprobe; do
         copy_slice "target/media-tools/macos/$helper" "$contents/Helpers/$helper" "$arch"
         codesign --verify "$contents/Helpers/$helper" || codesign -s - --timestamp=none "$contents/Helpers/$helper"
@@ -40,13 +40,13 @@ for arch in arm64 x86_64; do
     done
     codesign --force -s - --timestamp=none "$app"
     codesign --verify --strict --deep --verbose=1 "$app"
-    ditto -c -k --norsrc --keepParent "$app" "$out/Kadr-macOS-$arch.zip"
+    ditto -c -k --norsrc --keepParent "$app" "$out/Frame-macOS-$arch.zip"
 done
 
-win="$stage/Kadr"
+win="$stage/Frame"
 mkdir -p "$win/tools"
-cp target/x86_64-pc-windows-gnu/release/local-video-library.exe "$win/Kadr.exe"
+cp target/x86_64-pc-windows-gnu/release/local-video-library.exe "$win/Frame.exe"
 cp target/media-tools/windows/ff{mpeg,probe}.exe "$win/tools/"
 ditto target/libvlc/windows/tools/vlc "$win/tools/vlc"
 cp -R "$notices/FFmpeg" "$notices/VideoLAN" "$win/"
-ditto -c -k --norsrc --keepParent "$win" "$out/Kadr-Windows-x64.zip"
+ditto -c -k --norsrc --keepParent "$win" "$out/Frame-Windows-x64.zip"

@@ -1,4 +1,4 @@
-import { IndexStatus, ScanCenter, ScanNotice } from "index_status.slint";
+import { IndexStatus, ScanCenter } from "index_status.slint";
 import { Theme, Action, Tab } from "common.slint";
 import { WindowControls } from "window_controls.slint";
 import { PlayerAction, PlayerView, PlaybackInfo, Cue } from "player_view.slint";
@@ -8,7 +8,7 @@ import { FolderData, Crumb, Breadcrumbs, Picker } from "folders.slint";
 export { VideoData, FolderData, Crumb }
 
 export component AppWindow inherits Window {
-    title: "Кадр";
+    title: "Frame";
     icon: @image-url("icons/mark.svg");
     in property <bool> windows-controls;
     no-frame: windows-controls;
@@ -49,16 +49,10 @@ export component AppWindow inherits Window {
     private property <bool> has-source: source-name != "";
     private property <bool> sorting;
     private property <length> tab-top: title-height + 66px;
-    private property <bool> animate-scan: working && !paused && !offline && problem == ""
-        && !in-player && !choosing && !self.minimized;
-    private property <bool> centered-scan: has-source && scanning && !offline && problem == ""
-        && section == 0 && search == "" && cards.length == 0;
+    private property <bool> ready: has-source && !loading;
     private property <bool> nested: section == 1 && directory != "";
-    private property <bool> notice-dismissed;
-    private property <bool> show-notice: scanning && animate-scan && !notice-dismissed
-        && section == 0 && search == "" && cards.length > 0 && !sorting;
-    changed scanning => { root.notice-dismissed = false; }
-    changed paused => { if root.paused { root.notice-dismissed = true; } }
+    private property <bool> warning: offline || problem != "";
+    changed loading => { if root.loading { root.sorting = false; surface.focus(); } }
     private property <length> margin: self.width >= 1000px ? 34px : 24px;
     private property <length> body-width: self.width - 2*margin;
     callback query(int, string, string, bool);
@@ -101,7 +95,9 @@ export component AppWindow inherits Window {
         self.choosing = false;
         self.search = "";
         self.by-name = false;
-        self.switch-to(0);
+        self.section = 0;
+        self.directory = "";
+        surface.focus();
     }
 
     surface := FocusScope {
@@ -112,7 +108,7 @@ export component AppWindow inherits Window {
                 return accept;
             }
             if (event.modifiers.control || event.modifiers.meta) && (event.text == "f" || event.text == "F")
-                && root.has-source && !root.choosing {
+                && root.ready && !root.choosing && !root.in-player {
                 input.focus();
                 input.select-all();
                 return accept;
@@ -121,19 +117,10 @@ export component AppWindow inherits Window {
         }
     }
 
-    Image {
-        x: root.margin - 5px; y: root.header-offset + 16px; width: 52px; height: 52px;
-        source: @image-url("icons/mark.svg");
-    }
-    Text {
-        x: root.margin + 49px; y: root.header-offset + 20px; vertical-alignment: center; height: 42px;
-        text: "Кадр"; font-weight: 700; font-size: 23px;
-        color: Theme.fg;
-    }
     search-box := Rectangle {
-        visible: root.has-source;
-        x: (parent.width - self.width) / 2; y: root.header-offset + 21px;
-        width: min(542px, root.body-width - 392px);
+        visible: root.ready;
+        x: root.margin; y: root.header-offset + 21px;
+        width: root.body-width - 195px;
         height: 42px; border-radius: 21px;
         background: input.has-focus ? Theme.bg : Theme.panel;
         animate background, border-color { duration: Theme.quick; }
@@ -167,7 +154,7 @@ export component AppWindow inherits Window {
                 }
                 single-line: true; color: Theme.fg; font-size: 15px;
                 vertical-alignment: center;
-                enabled: !root.choosing;
+                enabled: root.ready && !root.choosing && !root.in-player;
                 selection-background-color: Theme.focus;
                 selection-foreground-color: #ffffff;
                 edited => { root.refresh(); }
@@ -195,13 +182,13 @@ export component AppWindow inherits Window {
             }
         }
     }
-    if root.has-source: Action {
+    if root.ready || root.warning || (root.loading && root.paused): Action {
         x: parent.width - root.margin - self.width; y: root.header-offset + 21px; height: 42px; width: 179px;
         label: "Выбрать папку"; icon: @image-url("icons/add.svg"); primary: true;
         activated => { root.open-picker(); }
     }
 
-    if root.has-source: Rectangle {
+    if root.ready: Rectangle {
         x: root.margin; width: root.body-width; y: root.tab-top; height: 48px;
         Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
         Tab {
@@ -245,48 +232,41 @@ export component AppWindow inherits Window {
         }
     }
 
-    if root.has-source: IndexStatus {
-        x: root.margin; width: root.body-width; y: root.tab-top + 58px; height: 40px;
+    if root.ready || root.warning: IndexStatus {
+        x: root.margin; width: root.body-width; y: root.tab-top + (root.loading ? 8px : 58px); height: 40px;
         source-name: root.source-name;
         total: root.search != "" || root.nested || root.section == 2 ? root.view-count : root.total;
-        working: root.working;
         offline: root.offline; problem: root.problem; status: root.status;
-        paused: root.paused; scanning: root.scanning; found: root.found;
-        missing-previews: root.missing-previews; prominent: root.centered-scan;
-        notice: root.show-notice;
-        progress: root.progress; animate-ring: root.animate-scan;
-        toggle-pause => { root.toggle-pause(); }
+        missing-previews: root.missing-previews;
         check-volume => { root.check-volume(); }
     }
-    if root.has-source && root.nested: Breadcrumbs {
+    if root.ready && root.nested: Breadcrumbs {
         x: root.margin; y: root.tab-top + 99px; width: root.body-width; height: 55px;
         items: root.crumbs;
         navigate(path) => { root.directory = path; root.refresh(); }
     }
     grid := Feed {
-        visible: root.has-source && !root.in-player;
+        visible: root.ready && !root.in-player;
         x: root.margin; width: root.body-width;
         y: root.tab-top + (root.nested ? 160px : 112px);
         height: parent.height - self.y;
         cards: root.cards; folders: root.folders;
         continuing: root.section == 2;
-        play(key) => { if !root.offline { root.play(key); } else { root.check-volume(); } }
+        play(key) => { if root.ready && !root.offline { root.play(key); } else { root.check-volume(); } }
         enter(name) => {
             root.directory = root.directory == "" ? name : root.directory + "/" + name;
             root.refresh();
         }
     }
-    if root.centered-scan && !root.in-player: ScanCenter {
-        found: root.found; paused: root.paused; active: root.animate-scan;
-        y: max(root.tab-top + 97px, (root.height - self.height) / 2);
+    if root.loading && root.has-source && !root.in-player && !root.warning: ScanCenter {
+        found: root.found; paused: root.paused; scanning: root.scanning;
+        active: root.working && !root.choosing && !root.minimized;
+        source-name: root.source-name;
+        progress: root.progress; status: root.status;
         toggle-pause => { root.toggle-pause(); }
     }
-    if root.show-notice: ScanNotice {
-        found: root.found;
-        dismiss => { root.notice-dismissed = true; }
-    }
-    if !root.loading && root.cards.length == 0 && root.folders.length == 0 && !root.centered-scan: Rectangle {
-        y: root.has-source ? grid.y : 80px; height: parent.height - self.y;
+    if !root.loading && root.cards.length == 0 && root.folders.length == 0: Rectangle {
+        y: root.has-source ? grid.y : root.title-height; height: parent.height - self.y;
         Rectangle {
             height: root.has-source ? 158px : 242px;
             Rectangle {
@@ -314,7 +294,7 @@ export component AppWindow inherits Window {
             }
             Text {
                 y: 136px; height: 23px; font-size: 15px; horizontal-alignment: center; color: Theme.muted;
-                text: !root.has-source ? "«Кадр» найдёт видео в выбранной папке и её подпапках." :
+                text: !root.has-source ? "Поиск охватит выбранную папку и все вложенные папки." :
                     root.offline ? "Подключите диск и нажмите «Проверить»." :
                     root.search != "" ? "Попробуйте изменить запрос." :
                     root.section == 2 ? "Здесь появятся видео, которые вы не досмотрели." : "";
@@ -326,7 +306,7 @@ export component AppWindow inherits Window {
         }
     }
 
-    if root.sorting: Rectangle {
+    if root.sorting && root.ready: Rectangle {
         TouchArea { clicked => { root.sorting = false; } }
         Rectangle {
             x: parent.width - root.margin - self.width; y: root.tab-top + 49px; width: 229px; height: 101px;

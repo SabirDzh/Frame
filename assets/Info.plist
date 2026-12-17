@@ -2,12 +2,12 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleExecutable</key><string>Кадр</string>
-    <key>CFBundleName</key><string>Кадр</string>
-    <key>CFBundleDisplayName</key><string>Кадр</string>
-    <key>CFBundleIconFile</key><string>Kadr.icns</string>
+    <key>CFBundleExecutable</key><string>Frame</string>
+    <key>CFBundleName</key><string>Frame</string>
+    <key>CFBundleDisplayName</key><string>Frame</string>
+    <key>CFBundleIconFile</key><string>Frame.icns</string>
     <key>CFBundleIdentifier</key><string>local.localvideolibrary.app</string>
-    <key>CFBundleVersion</key><string>8</string>
+    <key>CFBundleVersion</key><string>9</string>
     <key>CFBundleShortVersionString</key><string>0.1.0</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>

@@ -1,5 +1,6 @@
 import { ListView } from "std-widgets.slint";
 import { Theme, Action, ScanRing } from "common.slint";
+import { Scrollbar } from "scrollbar.slint";
 
 export struct FolderData { name: string, count: int }
 export struct Crumb { name: string, path: string }
@@ -112,6 +113,7 @@ export component Picker inherits Rectangle {
         dirs := ListView {
             x: 22px; width: parent.width - 44px; y: 115px; height: parent.height - 208px;
             horizontal-scrollbar-policy: always-off;
+            vertical-scrollbar-policy: always-off;
             visible: !root.busy;
             for entry[i] in root.entries: Rectangle {
                 height: 43px; width: dirs.visible-width; border-radius: 11px;
@@ -135,6 +137,11 @@ export component Picker inherits Rectangle {
                     clicked => { root.browse(i); }
                 }
             }
+        }
+        if !root.busy: Scrollbar {
+            x: parent.width - 22px; y: dirs.y; height: dirs.height;
+            extent: dirs.content-height; viewport: dirs.visible-height;
+            offset <=> dirs.content-y;
         }
         if root.busy: ScanRing { width: 32px; }
         if !root.busy && root.entries.length == 0: Text {

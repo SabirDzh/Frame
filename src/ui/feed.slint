@@ -1,5 +1,6 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "common.slint";
+import { Scrollbar } from "scrollbar.slint";
 import { FolderTile, FolderData } from "folders.slint";
 
 export struct VideoData {
@@ -113,8 +114,9 @@ export component Feed inherits Rectangle {
     private property <int> folder-rows: ceil(folders.length / columns);
     private property <int> video-rows: ceil(cards.length / columns);
     list := ListView {
-        x: 0px; width: root.width + 20px; height: root.height;
+        x: 0px; width: root.width + 4px; height: root.height;
         horizontal-scrollbar-policy: always-off;
+        vertical-scrollbar-policy: always-off;
         for row[i] in root.folder-rows + root.video-rows: Rectangle {
             width: root.width;
             height: i < root.folder-rows ? 94px : root.tile-width * 9 / 16 + 82px;
@@ -136,5 +138,10 @@ export component Feed inherits Rectangle {
                 }
             }
         }
+    }
+    Scrollbar {
+        x: root.width + 2px; y: 1px; height: parent.height - 12px;
+        extent: list.content-height; viewport: list.visible-height;
+        offset <=> list.content-y;
     }
 }
