@@ -32,7 +32,41 @@ fn blur_rows(input: &[Rgb8Pixel], width: usize, output: &mut [Rgb8Pixel]) {
     }
 }
 
-pub fn blurred(frame: &Frame) -> SharedPixelBuffer<Rgb8Pixel> {
+#[derive(Default)]
+pub struct Backdrop {
+    visible: bool,
+    deferred: Option<Frame>,
+    scratch: Vec<Rgb8Pixel>,
+}
+
+impl Backdrop {
+    pub fn clear_picture(&mut self) {
+        self.deferred = None;
+    }
+
+    pub fn set_visible(&mut self, visible: bool) -> Option<SharedPixelBuffer<Rgb8Pixel>> {
+        self.visible = visible;
+        if visible {
+            // A resize can expose the margins while playback is paused.
+            let frame = self.deferred.take()?;
+            Some(blurred(&frame, &mut self.scratch))
+        } else {
+            None
+        }
+    }
+
+    pub fn for_frame(&mut self, frame: &Frame) -> Option<SharedPixelBuffer<Rgb8Pixel>> {
+        if self.visible {
+            Some(blurred(frame, &mut self.scratch))
+        } else {
+            // SharedPixelBuffer::clone retains only a reference to the current picture.
+            self.deferred = Some(frame.clone());
+            None
+        }
+    }
+}
+
+pub fn blurred(frame: &Frame, scratch: &mut Vec<Rgb8Pixel>) -> SharedPixelBuffer<Rgb8Pixel> {
     let mut image = SharedPixelBuffer::new(WIDTH as u32, HEIGHT as u32);
     let (w, h) = (frame.width() as usize, frame.height() as usize);
     if w == 0 || h == 0 {
@@ -47,10 +81,10 @@ pub fn blurred(frame: &Frame) -> SharedPixelBuffer<Rgb8Pixel> {
             *dst = Rgb8Pixel::new(dim(p.r), dim(p.g), dim(p.b));
         }
     }
-    let mut scratch = vec![Rgb8Pixel::default(); pixels.len()];
+    scratch.resize(pixels.len(), Rgb8Pixel::default());
     for _ in 0..2 {
-        blur_rows(pixels, WIDTH, &mut scratch);
-        blur_rows(&scratch, HEIGHT, pixels);
+        blur_rows(pixels, WIDTH, scratch);
+        blur_rows(scratch, HEIGHT, pixels);
     }
     image
 }
@@ -61,6 +95,27 @@ mod tests {
     use slint::Rgba8Pixel;
 
     #[test]
+    fn hidden_margins_defer_only_the_last_frame_until_a_paused_resize() {
+        let mut backdrop = Backdrop::default();
+        let mut frame = Frame::new(32, 18);
+        for r in [80, 160, 240] {
+            frame.make_mut_slice().fill(Rgba8Pixel::new(r, 0, 0, 255));
+            assert!(backdrop.for_frame(&frame).is_none());
+            assert!(backdrop.scratch.is_empty());
+        }
+        let current = backdrop.set_visible(true).unwrap();
+        assert_eq!(current.as_slice()[0], Rgb8Pixel::new(144, 0, 0));
+        assert!(backdrop.set_visible(true).is_none());
+        let buffer = backdrop.scratch.as_ptr();
+        assert!(backdrop.for_frame(&frame).is_some());
+        assert_eq!(buffer, backdrop.scratch.as_ptr());
+        backdrop.set_visible(false);
+        assert!(backdrop.for_frame(&frame).is_none());
+        backdrop.clear_picture();
+        assert!(backdrop.set_visible(true).is_none());
+    }
+
+    #[test]
     fn background_softens_edges_and_does_not_modify_the_picture() {
         let mut frame = Frame::new(480, 270);
         for row in frame.make_mut_slice().as_chunks_mut::<480>().0 {
@@ -68,7 +123,7 @@ mod tests {
             row[240..].fill(Rgba8Pixel::new(0, 0, 255, 255));
         }
         let original = frame.as_bytes().to_vec();
-        let image = blurred(&frame);
+        let image = blurred(&frame, &mut Vec::new());
         assert_eq!(frame.as_bytes(), original);
         let row = &image.as_slice()[..WIDTH];
         assert!(row[0].r > 100 && row[0].r < 255 && row[0].b == 0);
@@ -86,7 +141,7 @@ mod tests {
             } else {
                 Rgba8Pixel::new(0, 255, 0, 255)
             });
-            let image = blurred(&frame);
+            let image = blurred(&frame, &mut Vec::new());
             assert_eq!(image.as_slice().len(), WIDTH * HEIGHT);
             assert!(image.as_slice().iter().all(|p| if red {
                 p.r > 0 && p.g == 0

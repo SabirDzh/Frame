@@ -14,6 +14,7 @@ use std::{
     sync::mpsc::{Receiver, Sender},
 };
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+const TOOLS_ERROR: &str = "Не удалось запустить FFmpeg или FFprobe. Проверьте установку Frame.";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Preparation {
@@ -149,17 +150,14 @@ impl Library {
         if matches!(self.mount, Some(VolumeStatus::Available(_))) {
             let tx = self.tx.clone();
             let session = self.session;
-            let worker = MediaTools::installed().and_then(|tools| {
+            let worker = MediaTools::installed().map_err(|_| TOOLS_ERROR).and_then(|tools| {
                 IndexerController::start_notifying(self.paths.clone(), tools, move |event| {
                     let _ = tx.send(Request::Index(session, event));
-                })
+                }).map_err(|_| "Индексация недоступна. Проверьте доступ к библиотеке и другие окна Frame.")
             });
             match worker {
                 Ok(w) => self.worker = Some(w),
-                Err(_) => {
-                    self.problem =
-                        "Индексация недоступна. Проверьте FFmpeg и другие окна приложения.".into()
-                }
+                Err(message) => self.problem = message.into(),
             }
         }
         if Preparation::show_cache(
@@ -226,7 +224,9 @@ impl Library {
         };
         let offline =
             self.mount == Some(VolumeStatus::Disconnected) || phase == Phase::Disconnected;
-        let problem = if phase == Phase::Faulted {
+        let problem = if state.as_ref().is_some_and(|s| s.tools_unavailable) {
+            TOOLS_ERROR.into()
+        } else if phase == Phase::Faulted {
             "Ошибка индексации. Проверьте доступ к папке.".into()
         } else {
             self.problem.clone()
@@ -421,6 +421,10 @@ impl Library {
                 Advance::Play(id)
             }
             Some(Request::Control(PlayerAction::Back, _)) => Advance::Close,
+            Some(Request::Backdrop(needed)) => {
+                playback.set_backdrop_needed(needed, &self.ui);
+                Advance::Stay
+            }
             Some(Request::Control(op, value)) => playback
                 .command(&self.db, op, value)?
                 .map_or(Advance::Stay, Advance::Play),

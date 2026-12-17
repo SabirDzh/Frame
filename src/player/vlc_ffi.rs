@@ -54,14 +54,22 @@ pub const ERROR: c_int = 7;
 macro_rules! bindings {
     ($($name:ident($($arg:ty),*) $(-> $ret:ty)?;)+) => {
         pub struct Api {
+            #[cfg(target_os = "macos")]
+            pub cached_plugins: bool,
             $(pub $name:unsafe extern "C" fn($($arg),*) $(-> $ret)?,)+
         }
         impl Api {
             fn load()->io::Result<Self>{
-                let handle=loader::load(&runtime_dir()?)?;
+                let dir = runtime_dir()?;
+                let handle=loader::load(&dir)?;
                 // Each exported function is resolved once. The loaded modules
                 // stay resident until process exit, including during callbacks.
                 let api=Self {
+                    #[cfg(target_os = "macos")]
+                    cached_plugins: packaged_cache_matches(
+                        &dir,
+                        include_bytes!(concat!(env!("OUT_DIR"), "/plugins.dat")),
+                    ),
                     $($name:unsafe{
                         std::mem::transmute::<Opaque,unsafe extern "C" fn($($arg),*) $(-> $ret)?>(
                             loader::symbol(handle,CStr::from_bytes_with_nul(concat!("libvlc_",stringify!($name),"\0").as_bytes()).unwrap())?
@@ -148,11 +156,10 @@ fn runtime_dir() -> io::Result<PathBuf> {
             base
         }
     };
-    crate::volume::check_local_path(&dir)?;
     if std::env::var_os("VLC_PLUGIN_PATH").is_some_and(|p| !p.is_empty()) {
         return Err(io::Error::other("Отключите внешние модули VLC_PLUGIN_PATH"));
     }
-    let dir = dir.canonicalize()?;
+    let dir = crate::volume::local_directory(&dir)?;
     let plugins = if cfg!(windows) {
         dir.join("plugins")
     } else {
@@ -169,6 +176,60 @@ fn runtime_dir() -> io::Result<PathBuf> {
         }
     }
     Ok(dir)
+}
+
+// Do not give VLC an arbitrary index from the filesystem. If the read-only
+// copy is absent or mismatched, retain the original local discovery path.
+#[cfg(target_os = "macos")]
+fn packaged_cache_matches(frameworks: &Path, expected: &[u8]) -> bool {
+    let Some(contents) = frameworks.parent() else {
+        return false;
+    };
+    let resources = contents.join("Resources");
+    let link = frameworks.join("vlc/plugins/plugins.dat");
+    !expected.is_empty()
+        && link
+            .read_link()
+            .is_ok_and(|p| p == Path::new("../../../Resources/plugins.dat"))
+        && resources.symlink_metadata().is_ok_and(|m| m.is_dir())
+        && cache_matches(&resources.join("plugins.dat"), expected)
+}
+
+#[cfg(target_os = "macos")]
+fn cache_matches(path: &Path, expected: &[u8]) -> bool {
+    use std::{io::Read, os::unix::fs::MetadataExt};
+    if expected.is_empty()
+        || !path
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() == expected.len() as u64 && m.nlink() == 1)
+    {
+        return false;
+    }
+    let mut bytes = Vec::with_capacity(expected.len());
+    std::fs::File::open(path)
+        .and_then(|f| f.take(expected.len() as u64 + 1).read_to_end(&mut bytes))
+        .is_ok()
+        && bytes == expected
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn only_the_matching_packaged_index_is_used() {
+    let expected = include_bytes!(concat!(env!("OUT_DIR"), "/plugins.dat"));
+    if !expected.is_empty() {
+        let dir = runtime_dir().unwrap();
+        assert!(packaged_cache_matches(&dir, expected));
+        assert!(api().unwrap().cached_plugins);
+    }
+    let path = std::env::temp_dir().join(format!("frame-cache-test-{}", std::process::id()));
+    let mut file = std::fs::File::create_new(&path).unwrap();
+    std::io::Write::write_all(&mut file, b"expected").unwrap();
+    drop(file);
+    assert!(cache_matches(&path, b"expected"));
+    assert!(!cache_matches(&path, b"mismatch"));
+    assert!(!cache_matches(&path, b""));
+    std::fs::remove_file(&path).unwrap();
+    assert!(!cache_matches(&path, b"expected"));
 }
 
 #[cfg(target_os = "macos")]

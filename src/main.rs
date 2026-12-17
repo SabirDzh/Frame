@@ -23,6 +23,7 @@ use std::sync::mpsc;
 enum Request {
     Play(i64),
     Control(PlayerAction, f32),
+    Backdrop(bool),
     Filter(FeedQuery),
     Page(u64, usize),
     Preview(u64, i64, String),
@@ -35,7 +36,32 @@ enum Request {
     Quit,
 }
 
+// A system VLC installation can export its own plug-in directory. Keep the
+// guard in the loader as well, including for direct users of the library.
+fn isolate_vlc_plugins() -> std::io::Result<()> {
+    if std::env::var_os("VLC_PLUGIN_PATH").is_none_or(|value| value.is_empty()) {
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::{os::unix::process::CommandExt, process::Command};
+        // Replace this process before opening a database or creating the UI.
+        // Mutating the environment of a running Unix process is not thread safe.
+        Err(Command::new(std::env::current_exe()?)
+            .args(std::env::args_os().skip(1))
+            .env_remove("VLC_PLUGIN_PATH")
+            .exec())
+    }
+    #[cfg(windows)]
+    {
+        // SAFETY: Rust guarantees process-local remove_var is safe on Windows.
+        unsafe { std::env::remove_var("VLC_PLUGIN_PATH") };
+        Ok(())
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    isolate_vlc_plugins()?;
     let paths = AppPaths::resolve()?;
     // Let AppKit keep the traffic lights, dragging, and native fullscreen.
     // The content view, including video, extends behind the transparent bar.
@@ -73,6 +99,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             let _ = controls.send(Request::Control(op, value));
         }
+    });
+    let backdrop = tx.clone();
+    window.on_backdrop_needed(move |needed| {
+        let _ = backdrop.send(Request::Backdrop(needed));
     });
     let queries = tx.clone();
     window.on_query(move |tab, dir, search, title| {
@@ -164,6 +194,29 @@ mod tests {
         click(938., 172.);
         assert!(!ui.get_paused());
 
+        let searches = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let events = searches.clone();
+        ui.on_query(move |tab, _, search, _| events.borrow_mut().push((tab, search.to_string())));
+        click(600., 58.);
+        for key in ["f", "i", "l", "m"] {
+            let text = key.into();
+            window.dispatch_event(WindowEvent::KeyPressed { text });
+            window.dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+        }
+        assert_eq!(ui.get_search(), "film");
+        assert!(searches.borrow().is_empty());
+        std::thread::sleep(std::time::Duration::from_millis(190));
+        platform::update_timers_and_animations();
+        assert_eq!(&*searches.borrow(), &[(0, "film".to_string())]);
+        window.dispatch_event(WindowEvent::KeyPressed { text: "s".into() });
+        window.dispatch_event(WindowEvent::KeyReleased { text: "s".into() });
+        click(610., 118.);
+        assert_eq!(searches.borrow()[1], (1, "films".to_string()));
+        std::thread::sleep(std::time::Duration::from_millis(190));
+        platform::update_timers_and_animations();
+        assert_eq!(searches.borrow().len(), 2);
+        ui.set_search("".into());
+
         for (x, section) in [(610., 1), (770., 2), (450., 0)] {
             click(x, 118.);
             assert_eq!(ui.get_section(), section);
@@ -216,7 +269,10 @@ mod tests {
         let render = |w, h| {
             let mut frame = Frame::new(w, h);
             frame.make_mut_slice().fill(picture);
-            ui.set_player_backdrop(Image::from_rgb8(crate::backdrop::blurred(&frame)));
+            ui.set_player_backdrop(Image::from_rgb8(crate::backdrop::blurred(
+                &frame,
+                &mut Vec::new(),
+            )));
             ui.set_player_frame(Image::from_rgba8(frame));
             ui.set_has_frame(true);
             window.take_snapshot().unwrap()

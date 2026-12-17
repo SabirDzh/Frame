@@ -94,6 +94,13 @@ impl Db {
             }
             tx.commit()?;
         }
+        // Additive and compatible with existing version 2 clients. A folder
+        // with thousands of files must not sort every row for a single page.
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_listed_dir_added
+             ON videos(rel_dir,added_at DESC,id DESC) WHERE listed=1",
+            params![],
+        )?;
         Ok(Self { conn })
     }
 

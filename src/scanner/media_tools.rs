@@ -9,6 +9,25 @@ use std::{
 };
 
 pub type MediaToolError = io::Error;
+
+// A process that could not start has not read the file. Keep its failure
+// distinct from the exit status of a decoder that rejected a container.
+#[derive(Debug)]
+struct LaunchError(String);
+
+impl std::fmt::Display for LaunchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for LaunchError {}
+
+pub(super) fn launch_failed(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|cause| cause.is::<LaunchError>())
+}
+
 #[derive(Clone, Debug)]
 pub struct MediaTools {
     pub ffprobe: PathBuf,
@@ -52,7 +71,12 @@ impl MediaTools {
     }
     pub(super) fn validate(&self) -> io::Result<()> {
         for tool in [&self.ffmpeg, &self.ffprobe] {
-            crate::volume::check_local_path(tool)?;
+            // Validate the containing directory too. An unpacked bundle may
+            // otherwise redirect both regular files through a single link.
+            crate::volume::local_directory(
+                tool.parent()
+                    .ok_or_else(|| io::Error::other("Missing tool directory"))?,
+            )?;
             #[cfg(windows)]
             if tool
                 .extension()
@@ -60,10 +84,8 @@ impl MediaTools {
             {
                 return Err(io::Error::other("Expected a native Windows executable"));
             }
-            if !tool.is_absolute()
-                || !tool.is_file()
-                || crate::volume::is_link(&tool.symlink_metadata()?)
-            {
+            let metadata = tool.symlink_metadata()?;
+            if !metadata.is_file() || crate::volume::is_link(&metadata) {
                 return Err(io::Error::other(
                     "Expected an installed local FFmpeg executable",
                 ));
@@ -188,7 +210,9 @@ fn run(
     } else {
         Stdio::null()
     });
-    let mut child = cmd.spawn()?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|error| io::Error::other(LaunchError(format!("{tool}: {error}"))))?;
     // Short local probes often finish before one 15 ms poll. Back off for
     // longer decodes while retaining the same cancellation latency and deadline.
     let mut poll_ms = 4;

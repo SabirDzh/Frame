@@ -5,6 +5,19 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         windows_resources();
     }
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        // Only the packager supplies a cache, generated from the matching
+        // thin LibVLC slice. Local development works without a VLC installation.
+        println!("cargo:rerun-if-env-changed=FRAME_VLC_CACHE");
+        let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("plugins.dat");
+        if let Some(cache) = env::var_os("FRAME_VLC_CACHE").map(PathBuf::from) {
+            println!("cargo:rerun-if-changed={}", cache.display());
+            let size = std::fs::copy(cache, out).expect("copy packaged VLC index");
+            assert!((1..=1_048_576).contains(&size));
+        } else {
+            std::fs::write(out, []).expect("initialize empty VLC index");
+        }
+    }
 }
 
 fn windows_resources() {

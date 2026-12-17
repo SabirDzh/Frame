@@ -27,6 +27,7 @@ pub struct Playback {
     engine: Option<VlcPlayer>,
     current: Option<Item>,
     frame_queued: Arc<AtomicBool>,
+    backdrop: crate::backdrop::Backdrop,
     visible: bool,
     manual_next_only: bool,
 }
@@ -92,6 +93,12 @@ impl Playback {
         self.visible
     }
 
+    pub fn set_backdrop_needed(&mut self, needed: bool, ui: &Weak<AppWindow>) {
+        if let Some(pixels) = self.backdrop.set_visible(needed) {
+            send(ui, move |w| w.set_player_backdrop(Image::from_rgb8(pixels)));
+        }
+    }
+
     pub fn ticking(&self) -> bool {
         self.current
             .as_ref()
@@ -107,6 +114,7 @@ impl Playback {
         id: i64,
     ) -> Result<()> {
         self.visible = true;
+        self.backdrop.clear_picture();
         let video = db
             .video_card(id)?
             .ok_or_else(|| io::Error::other("Нет записи видео"))?;
@@ -275,12 +283,13 @@ impl Playback {
             if item.seek_started.is_none() {
                 item.previews.remember(&frame, item.position, item.length);
             }
-            // Produce both layers from the same picture off the UI thread.
-            let backdrop = crate::backdrop::blurred(&frame);
+            let backdrop = self.backdrop.for_frame(&frame);
             let queued = self.frame_queued.clone();
             queued.store(true, Ordering::Release);
             send(ui, move |w| {
-                w.set_player_backdrop(Image::from_rgb8(backdrop));
+                if let Some(pixels) = backdrop {
+                    w.set_player_backdrop(Image::from_rgb8(pixels));
+                }
                 w.set_player_frame(Image::from_rgba8(frame));
                 w.set_has_frame(true);
                 queued.store(false, Ordering::Release);
@@ -410,6 +419,7 @@ impl Playback {
     fn stop(&mut self, db: &Db, worker: Option<&IndexerController>) -> Result<()> {
         let saved = self.save(db);
         self.current = None;
+        self.backdrop.clear_picture();
         self.engine.take();
         self.visible = false;
         if let Some(worker) = worker {

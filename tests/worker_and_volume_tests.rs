@@ -151,6 +151,53 @@ fn wait_phase(ctrl: &IndexerController, phase: Phase) {
 }
 
 #[test]
+#[cfg(unix)]
+fn bundled_tools_must_be_in_a_real_directory() {
+    let temp = Temp::new();
+    let (_, paths, db) = new_library(&temp);
+    db.set_user_paused(true).unwrap();
+    let helpers = temp.path().join("Helpers");
+    std::os::unix::fs::symlink(tools().ffmpeg.parent().unwrap(), &helpers).unwrap();
+    assert!(IndexerController::start(paths, MediaTools::from_directory(&helpers)).is_err());
+}
+
+#[test]
+fn unavailable_tool_preserves_pending_jobs_and_recovers_after_repair() {
+    let temp = Temp::new();
+    let (source, paths, db) = new_library(&temp);
+    for name in ["one.mp4", "two.mp4", "three.mp4"] {
+        fixture(&source.join(name), true);
+    }
+    let mut broken = tools();
+    // Simulate an incomplete unpack using an empty file in the test directory.
+    // Windows refuses the invalid executable, macOS refuses a non-executable file.
+    broken.ffprobe = temp
+        .path()
+        .join(format!("ffprobe{}", std::env::consts::EXE_SUFFIX));
+    fs::File::create(&broken.ffprobe).unwrap();
+    let ctrl = IndexerController::start(paths.clone(), broken).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !matches!(ctrl.state().phase, Phase::Faulted | Phase::Idle) {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(10));
+    }
+    let counts = db.queue_counts().unwrap();
+    assert_eq!((counts.done, counts.pending, counts.failed), (0, 3, 0));
+    assert_eq!(ctrl.state().phase, Phase::Faulted);
+    assert!(
+        ctrl.state()
+            .last_error
+            .as_deref()
+            .is_some_and(|s| s.contains("ffprobe"))
+    );
+    ctrl.shutdown();
+    let next = IndexerController::start(paths, tools()).unwrap();
+    wait_phase(&next, Phase::Idle);
+    assert_eq!(db.queue_counts().unwrap().done, 3);
+    next.shutdown();
+}
+
+#[test]
 fn exactly_one_second_uses_first_frame_and_restarts_keep_cached_results() {
     let tmp = Temp::new();
     let (source, paths, db) = new_library(&tmp);

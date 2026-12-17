@@ -2,8 +2,8 @@
 1 ICON "assets/Frame.ico"
 
 1 VERSIONINFO
-FILEVERSION 0,1,1,14
-PRODUCTVERSION 0,1,1,14
+FILEVERSION 0,1,1,15
+PRODUCTVERSION 0,1,1,15
 FILEOS 0x40004
 FILETYPE 1
 BEGIN
@@ -15,8 +15,8 @@ BEGIN
             VALUE "ProductName", "Frame"
             VALUE "InternalName", "Frame"
             VALUE "OriginalFilename", "Frame.exe"
-            VALUE "FileVersion", "0.1.1.14"
-            VALUE "ProductVersion", "0.1.1.14"
+            VALUE "FileVersion", "0.1.1.15"
+            VALUE "ProductVersion", "0.1.1.15"
         END
     END
     BLOCK "VarFileInfo"

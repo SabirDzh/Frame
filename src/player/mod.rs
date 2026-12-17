@@ -137,7 +137,20 @@ impl VlcPlayer {
             #[cfg(windows)]
             c"--aout=directsound",
             c"--ignore-config",
+            #[cfg(windows)]
             c"--no-plugins-cache",
+            #[cfg(target_os = "macos")]
+            if api.cached_plugins {
+                c"--plugins-cache"
+            } else {
+                c"--no-plugins-cache"
+            },
+            #[cfg(target_os = "macos")]
+            if api.cached_plugins {
+                c"--no-plugins-scan"
+            } else {
+                c"--plugins-scan"
+            },
             c"--no-metadata-network-access",
             c"--no-auto-preparse",
             c"--no-video-title-show",

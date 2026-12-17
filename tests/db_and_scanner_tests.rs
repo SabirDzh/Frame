@@ -21,6 +21,7 @@ fn schema_migration_wal_and_parameter_binding() {
         "idx_videos_added_at",
         "idx_videos_title",
         "idx_videos_status",
+        "idx_listed_dir_added",
     ] {
         let n: i64 = c
             .query_row(
@@ -58,6 +59,69 @@ fn schema_migration_wal_and_parameter_binding() {
         .is_empty()
     );
     assert_eq!(db.query_feed(&FeedQuery::default()).unwrap().len(), 2);
+}
+
+#[test]
+fn folder_ranges_are_literal_and_history_survives_the_index_upgrade() {
+    use local_video_library::db::Sort;
+    let temp = Temp::new();
+    let path = temp.path().join("library.sqlite");
+    let db = Db::open(&path).unwrap();
+    let name = "Ёж_%'";
+    let child = format!("{name}/Кино");
+    let mut ids = Vec::new();
+    for folder in ["", name, &child, "Ёж_%'0/Другая", "Ёж_X/Мимо"] {
+        let rel = if folder.is_empty() {
+            "Тест_%'.mp4".into()
+        } else {
+            format!("{folder}/Тест_%'.mp4")
+        };
+        let id = db.upsert_scanned_file(&rel, 1, 1).unwrap();
+        db.save_position(id, 100).unwrap();
+        ids.push(id);
+    }
+    drop(db);
+    // A previous version 2 database has the same tables but lacks the new index.
+    let conn = Connection::open(&path).unwrap();
+    conn.execute("DROP INDEX IF EXISTS idx_listed_dir_added", params![])
+        .unwrap();
+    conn.execute("UPDATE videos SET listed=0 WHERE id=?1", params![ids[1]])
+        .unwrap();
+    drop(conn);
+    let db = Db::open(&path).unwrap();
+    let folders = db.child_folders(name, "_%'").unwrap();
+    assert_eq!(folders.len(), 1);
+    assert_eq!((&*folders[0].name, folders[0].count), ("Кино", 1));
+    for sort in [Sort::Added, Sort::Title] {
+        for continuing in [false, true] {
+            for (i, folder) in ["", name, &child].iter().enumerate() {
+                let query = FeedQuery {
+                    search: "тест_%'".into(),
+                    rel_dir: Some((*folder).into()),
+                    sort,
+                    continuing,
+                    ..Default::default()
+                };
+                let cards = db.query_feed(&query).unwrap();
+                let expected = u32::from(i != 1 || continuing);
+                assert_eq!(db.count_feed(&query).unwrap(), expected);
+                assert_eq!(cards.len(), expected as usize);
+                if expected == 1 {
+                    assert_eq!(cards[0].id, ids[i]);
+                }
+            }
+        }
+    }
+    assert_eq!(db.position(ids[1]).unwrap(), Some(100));
+    let conn = Connection::open(&path).unwrap();
+    assert!(
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name=?1)",
+            params!["idx_listed_dir_added"],
+            |r| r.get::<_, bool>(0)
+        )
+        .unwrap()
+    );
 }
 
 #[test]

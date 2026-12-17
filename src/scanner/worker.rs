@@ -46,6 +46,7 @@ pub struct IndexerState {
     pub scanned: u64,
     pub generated: u64,
     pub failed: u64,
+    pub tools_unavailable: bool,
     pub last_error: Option<String>,
 }
 struct Control {
@@ -166,6 +167,7 @@ impl IndexerController {
                     scanned: 0,
                     generated: 0,
                     failed: 0,
+                    tools_unavailable: false,
                     last_error: None,
                 },
                 stop: false,
@@ -187,6 +189,7 @@ impl IndexerController {
                 let mut c = worker.lock();
                 match result.and(unlocked) {
                     Err(e) if e.kind() != io::ErrorKind::Interrupted => {
+                        c.state.tools_unavailable = media_tools::launch_failed(&e);
                         c.state.last_error = Some(e.to_string());
                         c.state.phase = Phase::Faulted;
                     }
@@ -405,6 +408,8 @@ fn run(shared: &Shared, db: &Db, paths: &AppPaths, tools: &MediaTools) -> io::Re
                         (shared.notify)(IndexEvent::Card(job.video_id));
                     }
                 }
+                // Leave this and all subsequent jobs pending until the bundle is repaired.
+                Err(e) if media_tools::launch_failed(&e) => return Err(e),
                 Err(e) => {
                     let msg = e.to_string();
                     if db.fail_job(&job, &msg).map_err(db_error)? {

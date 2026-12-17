@@ -27,6 +27,7 @@ export component PlayerView inherits Rectangle {
     private property <bool> awake: true;
     private property <bool> showing: awake || !info.playing || page != Page.closed || controls.has-hover || bar.hovering;
     private property <bool> ready: has-frame && error == "";
+    out property <bool> needs-backdrop: self.visible && ready && !crop && canvas.gap > 0.1px;
     private property <bool> pulse;
     private property <bool> pause-mark;
     private property <bool> has-chapter: info.chapter >= 0 && info.chapter < chapters.length;
@@ -114,7 +115,7 @@ export component PlayerView inherits Rectangle {
             : (self.height - self.width / root.aspect) / 2;
         // Only paint the exposed strips. Extend them one pixel under the
         // foreground so rounding at fractional scale factors cannot leave seams.
-        for side[i] in root.ready && !root.crop && canvas.gap > 0px ? 2 : 0: Rectangle {
+        for side[i] in root.needs-backdrop ? 2 : 0: Rectangle {
             width: canvas.sides ? canvas.gap + 1px : canvas.width;
             height: canvas.sides ? canvas.height : canvas.gap + 1px;
             x: i == 0 ? 0px : canvas.width - self.width;

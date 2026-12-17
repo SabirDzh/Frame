@@ -76,6 +76,7 @@ export component AppWindow inherits Window {
     callback check-volume();
     callback play(string);
     callback control(PlayerAction,float);
+    callback backdrop-needed(bool);
     in property <PlaybackInfo> playback;
     in property <string> player-title;
     in property <string> player-error;
@@ -90,7 +91,15 @@ export component AppWindow inherits Window {
     in-out property <bool> in-player;
     public function show-player() { root.in-player = true; player.activate(); }
     public function hide-player() { player.deactivate(); root.in-player = false; surface.focus(); }
-    function refresh() { self.query(self.section, self.directory, self.search, self.title-order); }
+    search-delay := Timer {
+        running: false;
+        interval: 150ms;
+        triggered => { root.refresh(); }
+    }
+    function refresh() {
+        search-delay.stop();
+        self.query(self.section, self.directory, self.search, self.title-order);
+    }
     function open-picker() {
         surface.focus();
         self.sorting = false;
@@ -108,6 +117,7 @@ export component AppWindow inherits Window {
     public function rewind() { grid.rewind(); }
     public function directory-ready() { picker.rewind(); self.browsing = false; }
     public function selected() {
+        search-delay.stop();
         self.choosing = false;
         self.search = "";
         self.by-name = false;
@@ -175,8 +185,14 @@ export component AppWindow inherits Window {
                 enabled: root.ready && !root.choosing && !root.in-player && !root.updates-open;
                 selection-background-color: Theme.focus;
                 selection-foreground-color: #ffffff;
-                edited => { root.refresh(); }
-                accepted => { surface.focus(); }
+                edited => {
+                    if self.text == "" { root.refresh(); }
+                    else { search-delay.start(); search-delay.restart(); }
+                }
+                accepted => {
+                    if search-delay.running { root.refresh(); }
+                    surface.focus();
+                }
                 key-pressed(e) => {
                     if e.text == Key.Escape {
                         root.search = "";
@@ -253,7 +269,12 @@ export component AppWindow inherits Window {
         height: parent.height - self.y;
         cards: root.cards; folders: root.folders;
         continuing: root.section == 2;
-        play(key) => { if root.ready && !root.offline { root.play(key); } else { root.check-volume(); } }
+        play(key) => {
+            if root.ready && !root.offline {
+                if search-delay.running { root.refresh(); }
+                root.play(key);
+            } else { root.check-volume(); }
+        }
         enter(name) => {
             root.directory = root.directory == "" ? name : root.directory + "/" + name;
             root.refresh();
@@ -373,6 +394,7 @@ export component AppWindow inherits Window {
         title-inset: root.title-height;
         info: root.playback; video-title: root.player-title;
         frame: root.player-frame; backdrop: root.player-backdrop; has-frame: root.has-frame;
+        changed needs-backdrop => { root.backdrop-needed(self.needs-backdrop); }
         has-next: root.has-next; full: root.full-screen;
         chapters: root.chapters;
         preview(f) => { return root.preview(f); }
