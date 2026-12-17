@@ -47,8 +47,14 @@ fn allowed(path: &Path) -> bool {
 
 // .ts is also TypeScript. Inspect only this ambiguous extension, after the
 // containment and reparse-point checks. Sync offsets allow M2TS prefixes.
-fn transport_stream(path: &Path) -> io::Result<bool> {
+fn transport_stream(path: &Path, size: u64) -> io::Result<bool> {
     use std::io::Read;
+    const STRIDES: [usize; 3] = [188, 192, 204];
+    // Three sync bytes at the smallest stride need at least 377 bytes.
+    // Avoid opening short TypeScript declarations on development volumes.
+    if size <= (2 * STRIDES[0]) as u64 {
+        return Ok(false);
+    }
     let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(target_os = "macos")]
@@ -72,10 +78,11 @@ fn transport_stream(path: &Path) -> io::Result<bool> {
     let mut buf = [0; 4096];
     let len = file.read(&mut buf)?;
     let bytes = &buf[..len];
-    Ok([188, 192, 204].into_iter().any(|stride| {
-        bytes
-            .windows(2 * stride + 1)
-            .any(|p| p[0] == 0x47 && p[stride] == 0x47 && p[stride * 2] == 0x47)
+    Ok(bytes.iter().enumerate().any(|(i, &byte)| {
+        byte == 0x47
+            && STRIDES.into_iter().any(|stride| {
+                i + 2 * stride < len && bytes[i + stride] == 0x47 && bytes[i + 2 * stride] == 0x47
+            })
     }))
 }
 
@@ -176,12 +183,13 @@ fn scan(
             if index % 64 == 0 {
                 checkpoint(stats.matched)?;
             }
-            let Ok((path, kind)) = entry.and_then(|e| Ok((e.path(), e.file_type()?))) else {
+            let Ok((kind, entry)) = entry.and_then(|e| Ok((e.file_type()?, e))) else {
                 stats.skipped += 1;
                 continue;
             };
             // Only descend into canonical, local directories (checked on pop).
             if kind.is_dir() {
+                let path = entry.path();
                 if !exclusions::skip_dir(&path) {
                     pending.push(path);
                 }
@@ -191,11 +199,12 @@ fn scan(
                 stats.skipped += 1;
                 continue;
             }
-            if !kind.is_file() || !allowed(&path) {
+            // Reject non-video names before constructing full, often long paths.
+            if !kind.is_file() || !allowed(Path::new(&entry.file_name())) {
                 continue;
             }
             checkpoint(stats.matched)?;
-            let Ok((path, metadata)) = canonical_entry(&root, &path) else {
+            let Ok((path, metadata)) = canonical_entry(&root, &entry.path()) else {
                 stats.skipped += 1;
                 continue;
             };
@@ -204,7 +213,7 @@ fn scan(
                 || (path
                     .extension()
                     .is_some_and(|e| e.eq_ignore_ascii_case("ts"))
-                    && !transport_stream(&path).unwrap_or(false))
+                    && !transport_stream(&path, metadata.len()).unwrap_or(false))
             {
                 stats.skipped += 1;
                 continue;

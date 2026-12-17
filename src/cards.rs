@@ -9,6 +9,9 @@ use std::{
 
 pub const PAGE: usize = 100;
 const CACHE_PAGES: usize = 3;
+// Three metadata pages can contain 300 thumbnails. Limit decoded pixels
+// separately, so a page of tall videos cannot monopolize the player heap.
+const PREVIEW_BYTES: usize = 12 * 1024 * 1024;
 pub type Pixels = SharedPixelBuffer<Rgb8Pixel>;
 
 pub fn duration(ms: i64) -> String {
@@ -19,6 +22,9 @@ pub fn duration(ms: i64) -> String {
 struct Tile {
     id: i64,
     image_name: Option<String>,
+    requested: bool,
+    last_use: u64,
+    bytes: usize,
     pending: bool,
     data: VideoData,
 }
@@ -34,6 +40,9 @@ impl Tile {
         Self {
             id: card.id,
             image_name: card.thumb_path,
+            requested: false,
+            last_use: 0,
+            bytes: 0,
             pending: card.status == "pending",
             data: VideoData {
                 key: card.id.to_string().into(),
@@ -64,6 +73,7 @@ pub struct Cards {
     notify: ModelNotify,
     view: Cell<u64>,
     len: Cell<usize>,
+    clock: Cell<u64>,
     pages: RefCell<VecDeque<Page>>,
     pending: RefCell<HashSet<usize>>,
 }
@@ -75,6 +85,7 @@ impl Cards {
             notify: ModelNotify::default(),
             view: Cell::new(0),
             len: Cell::new(0),
+            clock: Cell::new(0),
             pages: RefCell::default(),
             pending: RefCell::default(),
         }
@@ -112,7 +123,7 @@ impl Cards {
         }
     }
 
-    fn find(&self, id: i64, mut visit: impl FnMut(&mut Tile)) -> Option<usize> {
+    fn find(&self, id: i64, visit: impl FnOnce(&mut Tile)) -> Option<usize> {
         for page in self.pages.borrow_mut().iter_mut() {
             if let Some(index) = page.tiles.iter().position(|t| t.id == id) {
                 visit(&mut page.tiles[index]);
@@ -143,13 +154,38 @@ impl Cards {
         if view != self.view.get() {
             return;
         }
+        let bytes = pixels.as_ref().map_or(0, |p| p.as_bytes().len());
         let image = pixels.map(Image::from_rgb8);
         if let Some(i) = self.find(id, |tile| {
+            tile.bytes = bytes;
             tile.data.ready = image.is_some();
             tile.data.failed = image.is_none();
-            tile.data.preview = image.clone().unwrap_or_default();
+            tile.data.preview = image.unwrap_or_default();
         }) {
+            self.trim_previews(id);
             self.notify.row_changed(i);
+        }
+    }
+
+    fn trim_previews(&self, newest: i64) {
+        let mut pages = self.pages.borrow_mut();
+        let mut bytes: usize = pages.iter().flat_map(|p| &p.tiles).map(|t| t.bytes).sum();
+        // Only run on delivery, never during an idle period or on every
+        // row lookup. Slint retains its own references to visible images.
+        while bytes > PREVIEW_BYTES {
+            let Some(tile) = pages
+                .iter_mut()
+                .flat_map(|p| &mut p.tiles)
+                .filter(|t| t.bytes > 0 && t.id != newest)
+                .min_by_key(|t| t.last_use)
+            else {
+                // A single oversize image must still be displayable.
+                break;
+            };
+            bytes -= std::mem::take(&mut tile.bytes);
+            tile.data.preview = Image::default();
+            tile.data.ready = false;
+            tile.requested = false;
         }
     }
 }
@@ -177,10 +213,15 @@ impl Model for Cards {
                 if std::mem::take(&mut tile.pending) {
                     let _ = self.tx.send(Request::Prioritize(self.view.get(), tile.id));
                 }
-                if let Some(name) = tile.image_name.take() {
-                    let _ = self
-                        .tx
-                        .send(Request::Preview(self.view.get(), tile.id, name));
+                if let Some(name) = &tile.image_name {
+                    self.clock.set(self.clock.get().wrapping_add(1));
+                    tile.last_use = self.clock.get();
+                    if !tile.requested {
+                        tile.requested = true;
+                        let _ =
+                            self.tx
+                                .send(Request::Preview(self.view.get(), tile.id, name.clone()));
+                    }
                 }
                 return Some(tile.data.clone());
             }
@@ -195,6 +236,46 @@ impl Model for Cards {
 mod tests {
     use super::*;
     use std::sync::mpsc::channel;
+
+    #[test]
+    fn scrolling_releases_old_pixels_and_reloads_only_the_evicted_preview() {
+        use local_video_library::db::{Db, FeedQuery};
+        let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+        for i in 0..8 {
+            let id = db.upsert_scanned_file(&format!("{i}.mp4"), 1, 1).unwrap();
+            let job = db.next_pending_job().unwrap().unwrap();
+            db.finish_job(&job, 5000, &format!("{id}.jpg")).unwrap();
+        }
+        let (tx, rx) = channel();
+        let cards = Cards::new(tx);
+        cards.reset(1, 8);
+        cards.row_data(0);
+        assert!(matches!(rx.try_recv(), Ok(Request::Page(1, 0))));
+        cards.insert(1, 0, db.query_feed(&FeedQuery::default()).unwrap(), "");
+        for i in 0..8 {
+            cards.row_data(i);
+            let Request::Preview(1, id, _) = rx.try_recv().unwrap() else {
+                panic!()
+            };
+            cards.preview(1, id, Some(Pixels::new(320, 2048)));
+            assert!(cards.row_data(i).unwrap().ready);
+        }
+        assert!(
+            cards.pages.borrow()[0]
+                .tiles
+                .iter()
+                .map(|t| t.bytes)
+                .sum::<usize>()
+                <= PREVIEW_BYTES
+        );
+        assert!(rx.try_recv().is_err());
+        let row = cards.row_data(0).unwrap();
+        assert!(!row.ready);
+        assert!(!row.title.is_empty());
+        assert!(matches!(rx.try_recv(), Ok(Request::Preview(1, _, _))));
+        cards.row_data(0);
+        assert!(rx.try_recv().is_err());
+    }
 
     #[test]
     fn ready_preview_updates_only_its_card_without_loading_another_page() {

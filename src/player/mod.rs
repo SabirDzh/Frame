@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod audio_tests;
 mod frames;
 mod vlc_ffi;
 
@@ -38,6 +40,7 @@ pub struct VlcPlayer {
     api: &'static ffi::Api,
     instance: *mut ffi::Instance,
     player: *mut ffi::Player,
+    has_media: bool,
     // Address passed to VLC must remain stable if VlcPlayer moves.
     mailbox: Box<frames::Mailbox>,
 }
@@ -196,6 +199,7 @@ impl VlcPlayer {
             api,
             instance,
             player,
+            has_media: false,
             mailbox,
         })
     }
@@ -219,9 +223,14 @@ impl VlcPlayer {
                 .unwrap();
                 (self.api.media_add_option)(media, start.as_ptr());
             }
-            (self.api.media_player_stop)(self.player);
-            self.take_frame();
+            // Stopping a brand-new LibVLC 3 player destroys its initial audio
+            // output, dropping volume changes made before the first frame.
+            if self.has_media {
+                (self.api.media_player_stop)(self.player);
+                self.take_frame();
+            }
             (self.api.media_player_set_media)(self.player, media);
+            self.has_media = true;
             (self.api.media_release)(media);
             if (self.api.media_player_play)(self.player) != 0 {
                 return Err(invalid());

@@ -52,11 +52,11 @@ pub const ENDED: c_int = 6;
 pub const ERROR: c_int = 7;
 
 macro_rules! bindings {
-    ($($name:ident($($arg:ty),*) $(-> $ret:ty)?;)+) => {
+    ($($(#[$attr:meta])* $name:ident($($arg:ty),*) $(-> $ret:ty)?;)+) => {
         pub struct Api {
             #[cfg(target_os = "macos")]
             pub cached_plugins: bool,
-            $(pub $name:unsafe extern "C" fn($($arg),*) $(-> $ret)?,)+
+            $($(#[$attr])* pub $name:unsafe extern "C" fn($($arg),*) $(-> $ret)?,)+
         }
         impl Api {
             fn load()->io::Result<Self>{
@@ -70,7 +70,7 @@ macro_rules! bindings {
                         &dir,
                         include_bytes!(concat!(env!("OUT_DIR"), "/plugins.dat")),
                     ),
-                    $($name:unsafe{
+                    $($(#[$attr])* $name:unsafe{
                         std::mem::transmute::<Opaque,unsafe extern "C" fn($($arg),*) $(-> $ret)?>(
                             loader::symbol(handle,CStr::from_bytes_with_nul(concat!("libvlc_",stringify!($name),"\0").as_bytes()).unwrap())?
                         )
@@ -85,6 +85,11 @@ macro_rules! bindings {
         }
     };
 }
+
+#[cfg(test)]
+type AudioPlay = unsafe extern "C" fn(Opaque, *const c_void, c_uint, i64);
+#[cfg(test)]
+type AudioTime = Option<unsafe extern "C" fn(Opaque, i64)>;
 
 bindings! {
     get_version()->*const c_char;
@@ -109,6 +114,10 @@ bindings! {
     media_player_set_rate(*mut Player,f32)->c_int;
     audio_set_volume(*mut Player,c_int)->c_int;
     audio_get_volume(*mut Player)->c_int;
+    #[cfg(test)]
+    audio_set_callbacks(*mut Player,AudioPlay,AudioTime,AudioTime,AudioTime,Option<unsafe extern "C" fn(Opaque)>,Opaque);
+    #[cfg(test)]
+    audio_set_format(*mut Player,*const c_char,c_uint,c_uint);
     audio_get_track_description(*mut Player)->*mut Description;
     audio_get_track(*mut Player)->c_int;
     audio_set_track(*mut Player,c_int)->c_int;

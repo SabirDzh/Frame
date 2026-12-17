@@ -62,6 +62,37 @@ fn schema_migration_wal_and_parameter_binding() {
 }
 
 #[test]
+fn sparse_search_hint_keeps_order_literal_filters_and_page_boundaries() {
+    let dir = Temp::new();
+    let path = dir.path().join("library.sqlite");
+    let db = Db::open(&path).unwrap();
+    let mut ids = Vec::new();
+    for i in 0..103 {
+        let name = format!("А/Серия_%' {i:03}.mp4");
+        ids.push(db.upsert_scanned_file(&name, 12, 456).unwrap());
+    }
+    db.upsert_scanned_file("А/Серия-X' 104.mp4", 12, 456)
+        .unwrap();
+    let conn = Connection::open(&path).unwrap();
+    conn.execute("UPDATE videos SET listed=0 WHERE id=?1", params![ids[1]])
+        .unwrap();
+    db.save_position(ids[0], 200).unwrap();
+    for offset in [0, 100, 102] {
+        let q = FeedQuery {
+            search: "сЕрИя_%'".into(),
+            offset,
+            ..Default::default()
+        };
+        assert_eq!(db.count_feed(&q).unwrap(), 102);
+        // The size hint can become stale between publication and a page request.
+        let rows = db.query_feed_page(&q, 2).unwrap();
+        let normal = db.query_feed(&q).unwrap();
+        let identity = |card: &local_video_library::db::VideoCard| (card.id, card.position_ms);
+        assert!(rows.iter().map(identity).eq(normal.iter().map(identity)));
+    }
+}
+
+#[test]
 fn folder_ranges_are_literal_and_history_survives_the_index_upgrade() {
     use local_video_library::db::Sort;
     let temp = Temp::new();
@@ -477,4 +508,54 @@ fn playback_and_next_video() {
         .unwrap(),
         1
     );
+}
+
+#[test]
+fn transport_stream_boundaries_and_rescan_preserve_status() {
+    use local_video_library::{db::QueueCounts, scanner::scan_directory};
+    use std::fs;
+    let dir = Temp::new();
+    let root = dir.path().join("Мои видео.MKV");
+    fs::create_dir(&root).unwrap();
+    for stride in [188, 192, 204] {
+        for offset in [0, 4, 4095 - 2 * stride] {
+            let mut bytes = vec![0; offset + 2 * stride + 1];
+            for index in 0..3 {
+                bytes[offset + index * stride] = 0x47;
+            }
+            fs::write(root.join(format!("sync-{stride}-{offset}.Ts")), &bytes).unwrap();
+            bytes.pop();
+            fs::write(root.join(format!("short-{stride}-{offset}.ts")), bytes).unwrap();
+        }
+    }
+    fs::write(root.join("all-too-short.TS"), [0x47; 376]).unwrap();
+    fs::write(root.join("last-byte.ts"), [0x47; 377]).unwrap();
+    let db = Db::open(&dir.path().join("db.sqlite")).unwrap();
+    for _ in 0..2 {
+        let state = scan_directory(&root, &db).unwrap();
+        assert_eq!((state.matched, state.skipped), (10, 10));
+        assert!(
+            db.query_feed(&FeedQuery::default())
+                .unwrap()
+                .iter()
+                .all(|v| v.rel_path.starts_with("sync-") || v.rel_path == "last-byte.ts")
+        );
+        while let Some(job) = db.next_pending_job().unwrap() {
+            db.finish_job(&job, 5000, "1.jpg").unwrap();
+        }
+    }
+    db.save_position(1, 1111).unwrap();
+    fs::write(root.join("last-byte.ts"), [0x47; 378]).unwrap();
+    fs::write(root.join("all-too-short.TS"), [0x47; 377]).unwrap();
+    let state = scan_directory(&root, &db).unwrap();
+    assert_eq!((state.matched, state.skipped), (11, 9));
+    assert_eq!(
+        db.queue_counts().unwrap(),
+        QueueCounts {
+            done: 9,
+            pending: 2,
+            failed: 0
+        }
+    );
+    assert_eq!(db.position(1).unwrap(), Some(1111));
 }

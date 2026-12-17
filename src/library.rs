@@ -45,6 +45,7 @@ pub struct Library {
     session: u64,
     view: u64,
     query: FeedQuery,
+    view_count: u32,
     counts: QueueCounts,
     preparation: Preparation,
     // Transient only. A changed mount point invalidates a running scanner,
@@ -71,6 +72,7 @@ impl Library {
             session: 0,
             view: 0,
             query: FeedQuery::default(),
+            view_count: 0,
             counts: QueueCounts::default(),
             preparation: Preparation::Ready,
             mount: None,
@@ -250,6 +252,7 @@ impl Library {
         }
         let label = self.label();
         let count = self.db.count_feed(&self.query)?;
+        self.view_count = count;
         let mut crumbs = vec![(label, String::new())];
         let folders = if let Some(dir) = self.query.rel_dir.as_deref() {
             let mut path = String::new();
@@ -325,11 +328,14 @@ impl Library {
             }
             Request::Page(view, start) if view == self.view => {
                 let label = self.label();
-                let rows = self.db.query_feed(&FeedQuery {
-                    offset: u32::try_from(start)?,
-                    limit: super::cards::PAGE as u32,
-                    ..self.query.clone()
-                })?;
+                let rows = self.db.query_feed_page(
+                    &FeedQuery {
+                        offset: u32::try_from(start)?,
+                        limit: super::cards::PAGE as u32,
+                        ..self.query.clone()
+                    },
+                    self.view_count,
+                )?;
                 self.send(move |w| Cards::with(&w, |m| m.insert(view, start, rows, &label)));
             }
             Request::Prioritize(view, id) if view == self.view => {

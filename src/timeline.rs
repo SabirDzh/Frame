@@ -1,7 +1,7 @@
 //! Presentation of local seek data. No additional reader, decoder or file cache.
 use crate::Cue;
 use local_video_library::player::{Chapter, Frame};
-use slint::Image;
+use slint::{Image, Rgb8Pixel, SharedPixelBuffer};
 use std::sync::{Arc, Mutex};
 
 pub fn clock(ms: i64) -> String {
@@ -50,11 +50,12 @@ pub fn cues(chapters: Vec<Chapter>, length: i64) -> Vec<Cue> {
         .collect()
 }
 
-// Bound session memory to 96 * 224 * 126 * 4 bytes, even for an 8K film.
+// The decoder makes every frame opaque. Keep only the three color bytes
+// in each of the 96 samples (at most 224 * 126 pixels each).
 // Only sample frames already being delivered by the player. A miss shows
 // the time alone instead of passing off a distant frame as the seek target.
 const SLOTS: usize = 96;
-type Slot = Option<(i64, Frame)>;
+type Slot = Option<(i64, SharedPixelBuffer<Rgb8Pixel>)>;
 
 #[derive(Clone, Default)]
 pub struct Previews(Arc<Mutex<Vec<Slot>>>);
@@ -79,7 +80,7 @@ impl Previews {
         let scale = (224.0 / w as f32).min(126.0 / h as f32).min(1.0);
         let width = ((w as f32 * scale).round() as u32).max(1);
         let height = ((h as f32 * scale).round() as u32).max(1);
-        let mut sample = Frame::new(width, height);
+        let mut sample = SharedPixelBuffer::new(width, height);
         for (y, row) in sample
             .make_mut_slice()
             .chunks_exact_mut(width as usize)
@@ -87,7 +88,8 @@ impl Previews {
         {
             let start = y * h as usize / height as usize * w as usize;
             for (x, pixel) in row.iter_mut().enumerate() {
-                *pixel = frame.as_slice()[start + x * w as usize / width as usize];
+                let p = frame.as_slice()[start + x * w as usize / width as usize];
+                *pixel = Rgb8Pixel::new(p.r, p.g, p.b);
             }
         }
         *cell = Some((ms, sample));
@@ -101,7 +103,7 @@ impl Previews {
             .flatten()
             .min_by_key(|(t, _)| ms.abs_diff(*t))
             .filter(|(t, _)| ms.abs_diff(*t) <= 1200)
-            .map(|(_, sample)| Image::from_rgba8(sample.clone()))
+            .map(|(_, sample)| Image::from_rgb8(sample.clone()))
             .unwrap_or_default()
     }
 }

@@ -25,6 +25,9 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 #[derive(Default)]
 pub struct Playback {
     engine: Option<VlcPlayer>,
+    // Keep the user's choice across media changes and trips to the library.
+    // Do not change the system volume or store it on disk.
+    volume: Option<i32>,
     current: Option<Item>,
     frame_queued: Arc<AtomicBool>,
     backdrop: crate::backdrop::Backdrop,
@@ -49,6 +52,7 @@ struct Item {
     position: i64,
     seek_started: Option<Instant>,
     received_frame: bool,
+    pending_volume: bool,
     paused: bool,
 }
 
@@ -122,6 +126,7 @@ impl Playback {
         let title = video.title;
         let previews = Previews::default();
         let preview_reader = previews.clone();
+        let volume = self.volume.unwrap_or(100);
         send(ui, move |w| {
             w.on_preview(move |seconds| preview_reader.lookup((seconds * 1000.) as i64));
             w.set_chapters(Default::default());
@@ -134,7 +139,7 @@ impl Playback {
             w.set_playback(PlaybackInfo {
                 duration: clock(video.duration_ms.unwrap_or_default()).into(),
                 elapsed: clock(0).into(),
-                volume: 100,
+                volume,
                 rate: 1,
                 ..Default::default()
             });
@@ -154,7 +159,11 @@ impl Playback {
             .filter(|ms| *ms > 0 && video.duration_ms.is_none_or(|d| d <= 0 || *ms < d))
             .unwrap_or_default();
         if self.engine.is_none() {
-            self.engine = Some(VlcPlayer::new()?);
+            let mut player = VlcPlayer::new()?;
+            if let Some(level) = self.volume {
+                player.set_volume(level);
+            }
+            self.engine = Some(player);
         }
         let engine = self.engine.as_mut().unwrap();
         engine.open_file(&source, position)?;
@@ -176,6 +185,7 @@ impl Playback {
             length: video.duration_ms.unwrap_or_default(),
             previews,
             received_frame: false,
+            pending_volume: self.volume.is_some(),
             paused: false,
         });
         Ok(())
@@ -243,7 +253,9 @@ impl Playback {
                 }
             }
             PlayerAction::Volume => {
-                engine.set_volume(value as i32);
+                let level = (value as i32).clamp(0, 100);
+                self.volume = Some(level);
+                item.pending_volume = !engine.set_volume(level);
             }
             PlayerAction::Speed => {
                 if let Some(rate) = RATES.get(value as usize) {
@@ -266,7 +278,7 @@ impl Playback {
     }
 
     pub fn tick(&mut self, db: &Db, ui: &Weak<AppWindow>) -> Result<Advance> {
-        let (Some(item), Some(p)) = (&mut self.current, &self.engine) else {
+        let (Some(item), Some(p)) = (&mut self.current, &mut self.engine) else {
             return Ok(Advance::Stay);
         };
         let state = p.state();
@@ -279,7 +291,12 @@ impl Playback {
         if !self.frame_queued.load(Ordering::Acquire)
             && let Some(frame) = p.take_frame()
         {
-            item.received_frame = true;
+            if !item.received_frame {
+                // Publish controls together with the first picture instead
+                // of waiting for the next periodic progress update.
+                item.last_info = None;
+                item.received_frame = true;
+            }
             if item.seek_started.is_none() {
                 item.previews.remember(&frame, item.position, item.length);
             }
@@ -364,7 +381,25 @@ impl Playback {
                 });
             }
         }
-        let volume = p.volume().clamp(0, 100);
+        let actual = p.volume();
+        let mut volume = if actual < 0 {
+            // LibVLC returns -1 while the output is unavailable, e.g. on
+            // a track change. That does not mean the user muted the player.
+            self.volume.unwrap_or(100)
+        } else {
+            actual.min(100)
+        };
+        if item.pending_volume
+            && actual >= 0
+            && let Some(level) = self.volume
+        {
+            if actual == level || p.set_volume(level) {
+                volume = level;
+                item.pending_volume = false;
+            } else if item.received_frame && item.changed.elapsed() > Duration::from_secs(2) {
+                item.pending_volume = false;
+            }
+        }
         let rate = RATES
             .iter()
             .position(|v| (*v - p.rate()).abs() < 0.01)

@@ -28,6 +28,13 @@ macro_rules! filters {
     (feed) => {
         concat!(" WHERE v.listed=1", filters!(search))
     };
+    (sparse) => {
+        concat!(
+            " WHERE v.id IN (SELECT v.id FROM videos v",
+            filters!(feed),
+            ")"
+        )
+    };
     (folder) => {
         concat!(filters!(feed), " AND v.rel_dir=?1")
     };
@@ -186,6 +193,12 @@ impl Db {
     }
 
     pub fn query_feed(&self, filter: &FeedQuery) -> Result<Vec<VideoCard>> {
+        self.query_feed_page(filter, u32::MAX)
+    }
+
+    /// The count is only a query plan hint. It may be stale and never
+    /// constrains which rows can appear or how many are returned.
+    pub fn query_feed_page(&self, filter: &FeedQuery, total: u32) -> Result<Vec<VideoCard>> {
         macro_rules! feed {
             ($source:ident, $scope:ident, $order:literal) => {
                 concat!(
@@ -203,6 +216,13 @@ impl Db {
                 (true, _, Sort::Title) => feed!(history, history, "v.title_fold,v.id"),
                 (_, true, Sort::Added) => feed!(feed, folder, "v.added_at DESC,v.id DESC"),
                 (_, true, Sort::Title) => feed!(feed, folder, "v.title_fold,v.id"),
+                // A sparse search can use the title index, then order just
+                // the matching videos by date. Broad searches page by date.
+                (false, false, Sort::Added)
+                    if !filter.search.is_empty() && total < filter.limit.min(100) =>
+                {
+                    feed!(feed, sparse, "v.added_at DESC,v.id DESC")
+                }
                 (_, _, Sort::Added) => feed!(feed, feed, "v.added_at DESC,v.id DESC"),
                 (_, _, Sort::Title) => feed!(feed, feed, "v.title_fold,v.id"),
             },
