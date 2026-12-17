@@ -1,0 +1,145 @@
+import { Theme, Action, ScanRing } from "common.slint";
+
+export component IndexStatus inherits Rectangle {
+    in property <string> source-name;
+    in property <string> status;
+    in property <int> total;
+    in property <int> found;
+    in property <bool> working;
+    in property <bool> scanning;
+    in property <bool> paused;
+    in property <bool> offline;
+    in property <bool> missing-previews;
+    in property <bool> prominent;
+    in property <bool> notice;
+    in property <bool> animate-ring;
+    in property <float> progress;
+    in property <string> problem;
+    callback toggle-pause();
+    callback check-volume();
+    private property <bool> warning: offline || problem != "";
+    private property <length> meter-width: min(390px, self.width * 0.39);
+
+    if root.warning: Rectangle {
+        background: Theme.panel; border-radius: 20px;
+        Image {
+            x: 13px; width: 20px; height: 20px;
+            source: @image-url("icons/alert.svg"); colorize: Theme.accent;
+        }
+        Text {
+            x: 43px; width: parent.width - 188px; overflow: elide;
+            text: root.offline ? "Диск отключён. Библиотека и история сохранены." : root.problem;
+            font-size: 14px; color: Theme.fg;
+        }
+        Action {
+            x: parent.width - self.width - 4px; height: 32px; width: 123px;
+            label: "Проверить"; has-icon: false; activated => { root.check-volume(); }
+        }
+    }
+    if !root.warning: Rectangle {
+        Image {
+            x: 0px; width: 19px; height: 19px;
+            source: @image-url("icons/disk.svg"); colorize: Theme.muted;
+        }
+        name := Text {
+            x: 27px; height: 100%; vertical-alignment: center;
+            width: min(self.preferred-width, (root.working ? (parent.width - root.meter-width) / 2 : parent.width - 220px) - count.width - 55px);
+            overflow: elide; text: root.source-name;
+            color: Theme.fg; font-size: 14px; font-weight: 550;
+        }
+        count := Text {
+            x: name.x + name.width + 10px;
+            text: root.total == 0 && root.scanning ? "" : "·   " + root.total + " видео";
+            color: Theme.muted; font-size: 14px;
+        }
+        if !root.working: Rectangle {
+            x: parent.width - self.width; width: result.preferred-width + 25px;
+            Image {
+                x: 0px; width: 17px; height: 17px;
+                source: root.missing-previews ? @image-url("icons/alert.svg") : @image-url("icons/check.svg");
+                colorize: Theme.muted;
+            }
+            result := Text {
+                x: 24px; text: root.status; font-size: 13px; color: Theme.muted;
+            }
+        }
+        if root.working && !root.prominent && !root.notice: Rectangle {
+            width: root.meter-width;
+            if !root.paused: ScanRing {
+                x: 0px; width: 24px; running: root.animate-ring;
+            }
+            if root.paused: Image {
+                x: 1px; width: 20px; height: 20px; source: @image-url("icons/hold.svg");
+            }
+            Text {
+                x: 34px; width: parent.width - 34px;
+                y: root.scanning ? 10px : 1px; height: 20px;
+                vertical-alignment: center; color: Theme.fg; font-size: 14px;
+                text: root.scanning ? root.status + "  ·  " + root.found : root.status;
+                overflow: elide;
+            }
+            if !root.scanning: Rectangle {
+                x: 34px; width: parent.width - 38px; y: 29px; height: 4px;
+                background: Theme.line; border-radius: 2px;
+                Rectangle {
+                    x: 0px; width: parent.width * root.progress; border-radius: 2px;
+                    background: root.paused ? Theme.muted : Theme.accent;
+                    if root.progress > 0: Rectangle {
+                        x: parent.width - 4px; width: 8px; height: 8px;
+                        border-radius: 4px; background: parent.background;
+                    }
+                }
+            }
+        }
+        if root.working && !root.prominent: Action {
+            x: parent.width - self.width; height: 36px; width: root.paused ? 153px : 113px;
+            label: root.paused ? "Продолжить" : "Пауза";
+            icon: root.paused ? @image-url("icons/resume.svg") : @image-url("icons/hold.svg");
+            activated => { root.toggle-pause(); }
+        }
+    }
+}
+
+// On a repeat scan cached cards remain usable. After a short notice the
+// counter moves to the status row until the walk completes.
+export component ScanNotice inherits Rectangle {
+    in property <int> found;
+    callback dismiss();
+    height: 62px; width: message.preferred-width + 88px;
+    border-radius: 31px; background: Theme.popup;
+    border-width: 1px; border-color: #ffffff29;
+    ScanRing { x: 16px; width: 32px; }
+    message := Text {
+        x: 62px; text: "Ищем видео  ·  " + root.found;
+        color: Theme.fg; font-size: 15px; font-weight: 600;
+    }
+    TouchArea { clicked => { root.dismiss(); } }
+    Timer {
+        interval: 1800ms; running: true;
+        triggered => { self.stop(); root.dismiss(); }
+    }
+}
+
+export component ScanCenter inherits Rectangle {
+    in property <bool> paused;
+    in property <bool> active;
+    in property <int> found;
+    callback toggle-pause();
+    height: 207px;
+    ScanRing { y: 0px; width: 76px; running: root.active && !root.paused; }
+    Text {
+        y: 92px; height: 29px; horizontal-alignment: center;
+        font-size: 22px; font-weight: 650; color: Theme.fg;
+        text: root.paused ? "Поиск приостановлен" : "Ищем видео";
+    }
+    Text {
+        y: 126px; height: 21px; horizontal-alignment: center;
+        font-size: 15px; color: Theme.muted; text: "Найдено видео  ·  " + root.found;
+    }
+    Action {
+        y: 167px; width: root.paused ? 163px : 124px;
+        label: root.paused ? "Продолжить" : "Пауза";
+        icon: root.paused ? @image-url("icons/resume.svg") : @image-url("icons/hold.svg");
+        activated => { root.toggle-pause(); }
+    }
+}

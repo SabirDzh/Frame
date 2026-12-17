@@ -28,6 +28,7 @@ pub struct Library {
     view: u64,
     query: FeedQuery,
     counts: QueueCounts,
+    scanning: bool,
     // Transient only. A changed mount point invalidates a running scanner,
     // even if removal and arrival are delivered in the same event batch.
     mount: Option<VolumeStatus>,
@@ -53,6 +54,7 @@ impl Library {
             view: 0,
             query: FeedQuery::default(),
             counts: QueueCounts::default(),
+            scanning: false,
             mount: None,
             problem: String::new(),
         })
@@ -107,11 +109,15 @@ impl Library {
 
     fn start(&mut self) -> Result<()> {
         self.session += 1;
+        self.scanning = true;
         self.problem.clear();
         self.counts = self.db.queue_counts()?;
         self.mount = self.root.as_ref().map(volume::resolve_root_path);
         let label = self.label();
-        self.send(move |w| w.set_source_name(label.into()));
+        self.send(move |w| {
+            w.set_source_name(label.into());
+            w.set_found(0);
+        });
         self.load_view(true)?;
         if matches!(self.mount, Some(VolumeStatus::Available(_))) {
             let tx = self.tx.clone();
@@ -157,6 +163,7 @@ impl Library {
         let phase = state.as_ref().map_or(Phase::Idle, |s| s.phase);
         let paused = state.as_ref().is_some_and(|s| s.user_paused);
         let working = matches!(phase, Phase::Scanning | Phase::Indexing | Phase::Paused) || paused;
+        let scanning = working && self.scanning;
         let completed = self.counts.done
             + self.counts.failed
             + state
@@ -170,10 +177,15 @@ impl Library {
         };
         let text = if state.as_ref().is_some_and(|s| s.player_active) {
             "Индексация приостановлена".into()
+        } else if scanning {
+            if paused {
+                "Поиск приостановлен"
+            } else {
+                "Ищем видео"
+            }
+            .into()
         } else if paused {
             format!("Пауза  ·  {completed} из {total}")
-        } else if phase == Phase::Scanning {
-            "Поиск видео…".into()
         } else if working {
             format!("Превью  ·  {completed} из {total}")
         } else if failures > 0 {
@@ -191,6 +203,8 @@ impl Library {
         self.send(move |w| {
             w.set_offline(offline);
             w.set_problem(problem.into());
+            w.set_scanning(scanning);
+            w.set_missing_previews(failures > 0);
             w.set_working(working);
             w.set_paused(paused);
             w.set_progress(progress);
@@ -218,7 +232,11 @@ impl Library {
         };
         self.view += 1;
         let view = self.view;
+        // Child folders are disjoint and their counts already include the
+        // search filter. Use those counts without querying the disk again.
+        let matches = folders.iter().fold(count, |n, f| n.saturating_add(f.count));
         self.send(move |w| {
+            w.set_view_count(matches.min(i32::MAX as u32) as i32);
             w.set_crumbs(
                 crumbs
                     .into_iter()
@@ -296,7 +314,16 @@ impl Library {
             }
             Request::Index(session, event) if session == self.session => {
                 match event {
+                    IndexEvent::Progress(found) => {
+                        self.send(move |w| w.set_found(found.min(i32::MAX as u64) as i32));
+                        return Ok(());
+                    }
                     IndexEvent::Scanned(counts) => {
+                        self.scanning = false;
+                        if let Some(worker) = &self.worker {
+                            let found = worker.state().scanned.min(i32::MAX as u64) as i32;
+                            self.send(move |w| w.set_found(found));
+                        }
                         self.counts = counts;
                         self.load_view(false)?;
                     }

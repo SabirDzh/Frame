@@ -14,6 +14,7 @@ use std::{
     path::Path,
     sync::{Arc, Condvar, Mutex, MutexGuard},
     thread::{self, JoinHandle},
+    time::{Duration, Instant},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +31,8 @@ pub enum Phase {
 #[derive(Clone, Copy, Debug)]
 pub enum IndexEvent {
     State,
+    /// Committed matches in the current walk. The total is still unknown.
+    Progress(u64),
     Scanned(crate::db::QueueCounts),
     Card(i64),
 }
@@ -299,7 +302,21 @@ fn run(shared: &Shared, db: &Db, paths: &AppPaths, tools: &MediaTools) -> io::Re
             shared.lock().state.phase = Phase::Disconnected;
             continue;
         };
-        let scan_result = scan(&root, db, Some(paths.storage_root()), || {
+        let mut reported = 0;
+        let mut last_update = Instant::now();
+        let scan_result = scan(&root, db, Some(paths.storage_root()), |matched| {
+            // Reuse the walk's checkpoints. Don't query SQLite per frame or
+            // flood Slint with events on a fast cached volume.
+            if matched > reported
+                && (reported == 0
+                    || last_update.elapsed() >= Duration::from_millis(150)
+                    || shared.interrupt())
+            {
+                shared.lock().state.scanned = matched;
+                (shared.notify)(IndexEvent::Progress(matched));
+                reported = matched;
+                last_update = Instant::now();
+            }
             shared.ready(db, Some(Phase::Scanning))
         });
         if !connected(&root, &saved) {

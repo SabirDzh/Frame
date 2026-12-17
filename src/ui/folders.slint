@@ -1,5 +1,5 @@
 import { ListView } from "std-widgets.slint";
-import { Theme, Action } from "common.slint";
+import { Theme, Action, ScanRing } from "common.slint";
 
 export struct FolderData { name: string, count: int }
 export struct Crumb { name: string, path: string }
@@ -7,23 +7,26 @@ export struct Crumb { name: string, path: string }
 export component FolderTile inherits Rectangle {
     in property <FolderData> folder;
     callback enter();
-    background: hit.has-hover ? #26342f : Theme.panel;
-    border-color: hit.has-hover ? #497066 : Theme.line;
-    border-width: 1px; border-radius: 10px;
+    background: hit.pressed ? Theme.pressed : hit.has-hover ? Theme.hover : Theme.panel;
+    border-radius: 15px;
+    animate background { duration: Theme.quick; }
     accessible-role: button;
     accessible-label: folder.name;
     accessible-action-default => { root.enter(); }
-    Image {
-        x: 16px; width: 25px; height: 25px;
-        source: @image-url("icons/folder.svg"); colorize: Theme.mint;
+    Rectangle {
+        x: 14px; width: 44px; height: 44px; border-radius: 22px; background: Theme.bg;
+        Image {
+            width: 24px; height: 24px;
+            source: @image-url("icons/folder.svg"); colorize: Theme.fg;
+        }
     }
     Text {
-        x: 55px; width: parent.width - 92px; y: 13px; height: 21px;
+        x: 70px; width: parent.width - 106px; y: 16px; height: 21px;
         text: root.folder.name; font-size: 15px; font-weight: 600;
         color: Theme.fg; overflow: elide;
     }
     Text {
-        x: 55px; width: parent.width - 92px; y: 36px; height: 18px;
+        x: 70px; width: parent.width - 106px; y: 41px; height: 18px;
         text: root.folder.count + " видео"; font-size: 13px; color: Theme.muted;
     }
     Image {
@@ -36,18 +39,23 @@ export component FolderTile inherits Rectangle {
 export component Breadcrumbs inherits Rectangle {
     in property <[Crumb]> items;
     callback navigate(string);
+    // Retain the root and the most recent ancestors even on very deep paths.
+    private property <int> shown: min(items.length, max(3, floor(self.width / 156px)));
     HorizontalLayout {
         alignment: start;
         for part[i] in root.items: Rectangle {
-            height: root.height; width: min(root.width / max(1,root.items.length), name.preferred-width + 35px);
+            private property <bool> skipped: i > 0 && i < root.items.length - root.shown + 1;
+            visible: !self.skipped;
+            height: root.height;
+            width: self.skipped ? 0px : min(root.width / max(1,root.shown), name.preferred-width + 34px);
             name := Text {
-                x: 0px; width: parent.width - 35px;
-                color: i == root.items.length - 1 ? Theme.fg : hit.has-hover ? Theme.mint : Theme.muted;
-                text: part.name; font-size: 15px; font-weight: 550; overflow: elide;
+                x: 0px; width: max(0px, parent.width - 34px);
+                color: i == root.items.length - 1 ? Theme.fg : hit.has-hover ? Theme.fg : Theme.muted;
+                text: i == 0 && root.items.length > root.shown ? part.name + "  …" : part.name; font-size: 15px; font-weight: 550; overflow: elide;
             }
             if i < root.items.length - 1: Image {
                 x: parent.width - 25px; width: 16px; height: 16px;
-                source: @image-url("icons/right.svg"); colorize: #69747c;
+                source: @image-url("icons/right.svg"); colorize: Theme.faint;
             }
             hit := TouchArea {
                 enabled: i < root.items.length - 1;
@@ -66,26 +74,26 @@ export component Picker inherits Rectangle {
     callback browse(int);
     callback cancel();
     public function rewind() { dirs.content-y = 0px; }
-    background: #070a0dd9;
+    background: #000000a8;
     TouchArea { clicked => { root.cancel(); } }
     Rectangle {
-        background: #191e23; border-color: #363e45; border-width: 1px; border-radius: 16px;
-        width: min(590px,root.width - 64px); height: min(510px,root.height - 42px);
+        background: #181818; border-color: Theme.line; border-width: 1px; border-radius: 22px;
+        width: min(590px,root.width - 64px); height: min(510px,root.height - 78px);
         TouchArea {}
         Text {
             x: 25px; y: 19px; height: 30px; text: "Выбор диска или папки";
-            font-weight: 650; color: Theme.fg; font-size: 21px;
+            font-weight: 650; color: Theme.fg; font-size: 20px;
         }
         Rectangle {
             x: 22px; y: 64px; height: 40px; width: parent.width - 44px;
-            border-radius: 8px; background: Theme.bg;
+            border-radius: 20px; background: Theme.bg;
             Rectangle {
-                x: 0px; width: 40px; border-radius: 8px;
-                background: up.has-hover ? #323c43 : transparent;
+                x: 0px; width: 40px; border-radius: 20px;
+                background: up.has-hover && up.enabled ? Theme.hover : transparent;
                 Image {
                     width: 19px; height: 19px;
                     source: root.location == "" ? @image-url("icons/disk.svg") : @image-url("icons/up.svg");
-                    colorize: Theme.mint;
+                    colorize: Theme.fg;
                 }
                 up := TouchArea {
                     enabled: !root.busy && root.location != ""; mouse-cursor: pointer;
@@ -93,7 +101,7 @@ export component Picker inherits Rectangle {
                 }
             }
             Rectangle {
-                x: 45px; width: parent.width - 60px; clip: true;
+                x: 46px; width: parent.width - 64px; clip: true;
                 Text {
                     x: min(0px, parent.width - self.width);
                     width: self.preferred-width; font-size: 14px; color: Theme.fg;
@@ -104,12 +112,15 @@ export component Picker inherits Rectangle {
         dirs := ListView {
             x: 22px; width: parent.width - 44px; y: 115px; height: parent.height - 208px;
             horizontal-scrollbar-policy: always-off;
+            visible: !root.busy;
             for entry[i] in root.entries: Rectangle {
-                height: 39px; width: dirs.visible-width; border-radius: 7px;
-                background: hit.has-hover ? #2a3339 : transparent;
+                height: 43px; width: dirs.visible-width; border-radius: 11px;
+                background: hit.pressed ? Theme.pressed : hit.has-hover ? Theme.hover : transparent;
+                animate background { duration: Theme.quick; }
                 Image {
                     x: 10px; width: 20px; height: 20px;
-                    colorize: Theme.mint; source: @image-url("icons/folder.svg");
+                    colorize: Theme.fg;
+                    source: root.location == "" ? @image-url("icons/disk.svg") : @image-url("icons/folder.svg");
                 }
                 Text {
                     x: 45px; width: parent.width - 80px;
@@ -125,14 +136,14 @@ export component Picker inherits Rectangle {
                 }
             }
         }
-        if root.entries.length == 0: Text {
-            y: 140px; height: 26px; horizontal-alignment: center;
-            color: Theme.muted; font-size: 14px;
-            text: root.busy ? "Загрузка…" : "Нет вложенных папок";
+        if root.busy: ScanRing { width: 32px; }
+        if !root.busy && root.entries.length == 0: Text {
+            height: 26px; horizontal-alignment: center;
+            color: Theme.muted; font-size: 14px; text: "Нет вложенных папок";
         }
         Text {
             x: 25px; y: parent.height - 89px; width: parent.width - 50px; height: 20px;
-            color: Theme.amber; font-size: 13px; overflow: elide; text: root.error;
+            color: Theme.fg; font-size: 13px; overflow: elide; text: root.error;
         }
         Action {
             x: parent.width - 280px; y: parent.height - 62px; width: 105px;

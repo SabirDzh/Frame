@@ -22,8 +22,8 @@ component VideoTile inherits Rectangle {
     in property <bool> continuing;
     art := Rectangle {
         y: 0px; height: root.width * 9 / 16;
-        background: #1d242a;
-        border-radius: 10px;
+        background: Theme.panel;
+        border-radius: 13px;
         clip: true;
         if root.video.ready: Image {
             width: parent.width; height: parent.height;
@@ -35,7 +35,7 @@ component VideoTile inherits Rectangle {
                 width: 33px; height: 33px;
                 y: (parent.height - self.height) / 2 - (root.video.failed ? 11px : 0px);
                 source: @image-url("icons/film.svg");
-                colorize: #54626e;
+                colorize: Theme.faint;
             }
             if root.video.failed: Text {
                 y: parent.height / 2 + 11px; height: 18px;
@@ -45,42 +45,51 @@ component VideoTile inherits Rectangle {
         }
         if root.video.duration != "": Rectangle {
             x: parent.width - self.width - 9px;
-            y: parent.height - self.height - (root.continuing ? 13px : 9px);
-            width: duration-text.preferred-width + 12px; height: 22px;
-            background: #080b10d9;
-            border-radius: 5px;
+            y: parent.height - self.height - (root.continuing ? 20px : 9px);
+            width: duration-text.preferred-width + 17px; height: 24px;
+            background: Theme.overlay;
+            border-radius: 12px;
             duration-text := Text {
                 text: root.video.duration; vertical-alignment: center;
                 horizontal-alignment: center;
                 font-size: 12px; font-weight: 600; color: #ffffff;
             }
         }
-        if hit.has-hover && root.video.key != "": Rectangle {
-            background: #00000028;
+        Rectangle {
+            opacity: hit.has-hover && root.video.key != "" ? 1 : 0;
+            visible: self.opacity > 0;
+            animate opacity { duration: Theme.quick; }
+            background: #00000024;
             Rectangle {
-                height: 46px; width: 46px; border-radius: 23px; background: Theme.mint;
-                Image { width: 23px; height: 23px; colorize: #09271f; source: @image-url("icons/play.svg"); }
+                width: hit.pressed ? 44px : 52px; height: self.width;
+                border-radius: self.width / 2; background: Theme.overlay;
+                animate width { duration: Theme.quick; }
+                Image { width: 24px; height: 24px; source: @image-url("icons/resume.svg"); }
             }
         }
         if root.continuing && root.video.fraction > 0: Rectangle {
-            height: 4px; y: parent.height - self.height;
-            background: #ffffff44;
+            x: 10px; width: parent.width - 20px; height: 4px; y: parent.height - 10px;
+            border-radius: 2px; background: #ffffff60;
             Rectangle {
-                x: 0px; width: parent.width * root.video.fraction; background: Theme.mint;
+                x: 0px; width: parent.width * root.video.fraction; background: Theme.accent; border-radius: 2px;
+                Rectangle {
+                    x: parent.width - 4px; width: 8px; height: 8px;
+                    border-radius: 4px; background: Theme.accent;
+                }
             }
         }
     }
     Text {
-        x: 1px; y: art.height + 9px; width: root.width - 2px; height: 21px;
-        text: root.video.title; color: Theme.fg; font-size: 15px; font-weight: 600;
+        x: 1px; y: art.height + 11px; width: root.width - 2px; height: 21px;
+        text: root.video.title; color: Theme.fg; font-size: 16px; font-weight: 600;
         overflow: elide;
     }
     if root.video.folder != "": Image {
-        x: 1px; y: art.height + 35px; width: 15px; height: 15px;
+        x: 1px; y: art.height + 37px; width: 15px; height: 15px;
         source: @image-url("icons/folder.svg"); colorize: Theme.muted;
     }
     Text {
-        x: 22px; y: art.height + 33px; width: root.width - 23px; height: 18px;
+        x: 22px; y: art.height + 35px; width: root.width - 23px; height: 18px;
         text: root.video.folder; color: Theme.muted; font-size: 13px;
         overflow: elide;
     }
@@ -108,11 +117,11 @@ export component Feed inherits Rectangle {
         horizontal-scrollbar-policy: always-off;
         for row[i] in root.folder-rows + root.video-rows: Rectangle {
             width: root.width;
-            height: i < root.folder-rows ? 86px : root.tile-width * 9 / 16 + 77px;
+            height: i < root.folder-rows ? 94px : root.tile-width * 9 / 16 + 82px;
             if i < root.folder-rows: Rectangle {
                 for col[j] in min(root.columns,root.folders.length - i * root.columns): FolderTile {
                     x: j * (root.tile-width + 20px); y: 0px;
-                    width: root.tile-width; height: 68px;
+                    width: root.tile-width; height: 76px;
                     folder: root.folders[i * root.columns + j];
                     enter => { root.enter(self.folder.name); }
                 }

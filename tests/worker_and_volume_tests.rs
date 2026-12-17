@@ -516,10 +516,17 @@ fn index_events_follow_commits_and_no_refresh_is_sent_for_cached_files() {
         .unwrap();
         let mut ids = Vec::new();
         let mut seen = false;
+        let mut found = 0;
         loop {
             let event = rx.recv_timeout(Duration::from_secs(30)).unwrap();
             match event {
+                IndexEvent::Progress(n) => {
+                    assert!(!seen && n > found && n <= 2);
+                    assert!(u64::from(db.count_feed(&FeedQuery::default()).unwrap()) >= n);
+                    found = n;
+                }
                 IndexEvent::Scanned(counts) => {
+                    assert!(found > 0, "missing live file count");
                     assert_eq!(counts.pending, if round == 0 { 2 } else { 0 });
                     seen = true;
                 }

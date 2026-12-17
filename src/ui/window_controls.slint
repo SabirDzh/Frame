@@ -1,3 +1,4 @@
+import { Theme } from "common.slint";
 // The borderless Windows window is still moved/resized by the OS via winit.
 // Only the caption buttons receive clicks above the video on the right.
 component CaptionButton inherits Rectangle {
@@ -5,7 +6,7 @@ component CaptionButton inherits Rectangle {
     in property <bool> danger;
     callback activate();
     width: 46px; height: 100%;
-    background: hit.has-hover ? (danger ? #c42b1c : #ffffff24) : transparent;
+    background: hit.has-hover ? (danger ? Theme.accent : #ffffff24) : transparent;
     accessible-role: button;
     accessible-label: label;
     accessible-action-default => { root.activate(); }
@@ -46,7 +47,7 @@ export component WindowControls inherits Rectangle {
                 x: root.zoomed ? 17px : 18px; y: root.zoomed ? 12px : 11px;
                 width: root.zoomed ? 9px : 10px; height: self.width;
                 border-color: white; border-width: 1px; border-radius: 1px;
-                background: root.zoomed ? #15191c : transparent;
+                background: root.zoomed ? Theme.panel : transparent;
             }
         }
         CaptionButton {

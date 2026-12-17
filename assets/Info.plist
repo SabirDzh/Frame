@@ -7,7 +7,7 @@
     <key>CFBundleDisplayName</key><string>Кадр</string>
     <key>CFBundleIconFile</key><string>Kadr.icns</string>
     <key>CFBundleIdentifier</key><string>local.localvideolibrary.app</string>
-    <key>CFBundleVersion</key><string>7</string>
+    <key>CFBundleVersion</key><string>8</string>
     <key>CFBundleShortVersionString</key><string>0.1.0</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>

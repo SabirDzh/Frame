@@ -31,7 +31,7 @@ pub(super) fn db_error(e: DbError) -> io::Error {
 pub fn scan_directory(root: &Path, db: &Db) -> Result<ScanStats, ScanError> {
     let saved = crate::volume::save_root(root)?;
     db.save_library_root(&saved).map_err(db_error)?;
-    scan(root, db, None, || Ok(()))
+    scan(root, db, None, |_| Ok(()))
 }
 
 fn allowed(path: &Path) -> bool {
@@ -89,7 +89,7 @@ fn scan(
     root: &Path,
     db: &Db,
     exclude: Option<&Path>,
-    mut checkpoint: impl FnMut() -> io::Result<()>,
+    mut checkpoint: impl FnMut(u64) -> io::Result<()>,
 ) -> io::Result<ScanStats> {
     check_local_path(root)?;
     let root = root.canonicalize()?;
@@ -100,7 +100,7 @@ fn scan(
     let mut seen = HashSet::new();
     let mut stats = ScanStats::default();
     while let Some(dir) = pending.pop() {
-        checkpoint()?;
+        checkpoint(stats.matched)?;
         let entries = (|| {
             let (dir, metadata) = canonical_entry(&root, &dir)?;
             let id = dir_id(&dir, &metadata)?;
@@ -119,7 +119,7 @@ fn scan(
         };
         stats.directories += 1;
         for entry in entries {
-            checkpoint()?;
+            checkpoint(stats.matched)?;
             let result = entry.and_then(|e| canonical_entry(&root, &e.path()));
             let Ok((path, metadata)) = result else {
                 stats.skipped += 1;
@@ -157,6 +157,7 @@ fn scan(
             stats.matched += 1;
         }
     }
+    checkpoint(stats.matched)?;
     Ok(stats)
 }
 

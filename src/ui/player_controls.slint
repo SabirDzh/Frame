@@ -1,3 +1,4 @@
+import { Theme } from "common.slint";
 export enum PlayerAction { back, toggle, seek, skip, volume, speed, audio, subtitles, fullscreen, next, autoplay }
 
 export struct PlaybackInfo {
@@ -35,14 +36,14 @@ export component PlayerButton inherits Rectangle {
     accessible-action-default => { if root.usable { root.activate(); } }
     background: hit.pressed ? #ffffff44 : hit.has-hover && usable ? #ffffff24 :
         standalone ? #00000064 : transparent;
-    animate background { duration: 110ms; }
+    animate background { duration: Theme.quick; }
     if !root.custom: Image {
         width: 24px; height: 24px;
         source: root.icon; opacity: root.usable ? 1 : 0.48;
     }
     if root.active: Rectangle {
         width: 20px; height: 2px; y: 32px;
-        background: #ff0033; border-radius: 1px;
+        background: Theme.accent; border-radius: 1px;
     }
     @children
     hit := TouchArea {
@@ -121,7 +122,7 @@ component Segment inherits Rectangle {
     }
     Rectangle {
         x: 0px; width: parent.width * clamp(root.head,0,1);
-        background: #ff0033; border-radius: 2px;
+        background: Theme.accent; border-radius: 2px;
     }
 }
 
@@ -170,7 +171,7 @@ export component SeekBar inherits Rectangle {
         x: root.head * parent.width - self.width / 2;
         width: root.hovering ? 20px : 12px; height: self.width;
         animate width { duration: 120ms; easing: ease-out; }
-        border-radius: self.width / 2; background: #ff0033;
+        border-radius: self.width / 2; background: Theme.accent;
     }
     hit := TouchArea {
         enabled: root.enabled && root.info.seconds > 0;

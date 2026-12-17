@@ -1,3 +1,4 @@
+import { Theme } from "common.slint";
 import { PlayerAction, PlaybackInfo, Cue, PlayerButton, VolumeButton, SeekBar } from "player_controls.slint";
 import { Page, PlayerMenu } from "player_menu.slint";
 export { PlayerAction, PlaybackInfo, Cue }
@@ -27,7 +28,7 @@ export component PlayerView inherits Rectangle {
     private property <bool> pulse;
     private property <bool> pause-mark;
     private property <bool> has-chapter: info.chapter >= 0 && info.chapter < chapters.length;
-    background: #101010;
+    background: Theme.bg;
 
     public function activate() {
         self.deactivate();
@@ -156,7 +157,7 @@ export component PlayerView inherits Rectangle {
             if !root.full && canvas.y < root.title-inset + 40px: PlayerButton {
                 x: 12px; y: max(12px, root.title-inset + 6px - canvas.y); standalone: true;
                 opacity: !root.ready || self.hovered || (picture.has-hover && picture.mouse-y < 90px) ? 1 : 0;
-                animate opacity { duration: 110ms; }
+                animate opacity { duration: Theme.quick; }
                 icon: @image-url("icons/back.svg"); name: "В библиотеку (Esc)";
                 tip-below: true; align-left: true;
                 activate => { root.do(PlayerAction.back,0); }
@@ -255,7 +256,7 @@ export component PlayerView inherits Rectangle {
                         activate => { root.page = root.page == Page.closed ? Page.settings : Page.closed; }
                         if root.ready && min(root.frame.height,root.frame.width) >= 720: Rectangle {
                             x: 26px; y: 10px; height: 10px; width: 14px;
-                            background: #e0002d; border-radius: 1px;
+                            background: Theme.accent; border-radius: 1px;
                             Text { text: "HD"; color: white; font-size: 8px; font-weight: 800; }
                         }
                     }

@@ -1,11 +1,17 @@
 export global Theme {
-    out property <color> bg: #101316;
-    out property <color> panel: #1b2025;
-    out property <color> line: #2b3136;
-    out property <color> fg: #f3f5f7;
-    out property <color> muted: #9da8b2;
-    out property <color> mint: #69e4be;
-    out property <color> amber: #ffcb82;
+    out property <color> bg: #101010;
+    out property <color> panel: #202020;
+    out property <color> hover: #313131;
+    out property <color> pressed: #393939;
+    out property <color> line: #343434;
+    out property <color> fg: #fafafa;
+    out property <color> muted: #b2b2b2;
+    out property <color> faint: #828282;
+    out property <color> accent: #ff0033;
+    out property <color> popup: #080808ef;
+    out property <color> overlay: #000000a8;
+    out property <color> focus: accent.with-alpha(0.52);
+    out property <duration> quick: 110ms;
 }
 
 export component Action inherits Rectangle {
@@ -16,35 +22,28 @@ export component Action inherits Rectangle {
     in property <bool> has-icon: true;
     callback activated();
     height: 40px;
-    border-radius: 9px;
-    border-width: primary ? 0px : 1px;
-    border-color: hit.has-hover ? #626d76 : #383f46;
-    background: primary ? (hit.pressed ? #46c39f : hit.has-hover ? #89efcf : Theme.mint)
-                        : (hit.pressed ? #171c20 : hit.has-hover ? #313841 : #22282e);
+    border-radius: self.height / 2;
+    background: primary ? (hit.pressed ? #cfcfcf : hit.has-hover ? #e4e4e4 : Theme.fg)
+                        : (hit.pressed ? Theme.pressed : hit.has-hover ? Theme.hover : #ffffff15);
+    animate background { duration: Theme.quick; }
     opacity: usable ? 1 : 0.45;
     accessible-role: button;
     accessible-label: label;
     accessible-action-default => { if root.usable { root.activated(); } }
     HorizontalLayout {
-        height: 18px;
-        y: (parent.height - self.height) / 2;
-        alignment: center;
-        spacing: 8px;
+        height: 20px; alignment: center; spacing: 9px;
         if root.has-icon: Image {
-            width: 18px; height: 18px;
-            source: root.icon;
-            colorize: root.primary ? #0b3025 : Theme.fg;
+            width: 20px; height: 20px;
+            source: root.icon; colorize: root.primary ? Theme.bg : Theme.fg;
         }
         Text {
-            text: root.label;
-            vertical-alignment: center;
+            text: root.label; vertical-alignment: center;
             font-size: 14px; font-weight: 600;
-            color: root.primary ? #0b3025 : Theme.fg;
+            color: root.primary ? Theme.bg : Theme.fg;
         }
     }
     hit := TouchArea {
-        enabled: root.usable;
-        mouse-cursor: pointer;
+        enabled: root.usable; mouse-cursor: pointer;
         clicked => { root.activated(); }
     }
 }
@@ -57,21 +56,51 @@ export component Tab inherits Rectangle {
     accessible-role: button;
     accessible-label: label;
     accessible-action-default => { root.activated(); }
-    private property <color> ink: selected ? Theme.mint : hit.has-hover ? Theme.fg : Theme.muted;
-    Image {
-        x: 0px; width: 19px; height: 19px;
-        source: root.icon; colorize: root.ink;
+    private property <color> ink: selected || hit.has-hover ? Theme.fg : Theme.muted;
+    animate ink { duration: Theme.quick; }
+    Rectangle {
+        height: 38px; border-radius: 19px;
+        background: hit.pressed ? Theme.pressed : hit.has-hover ? Theme.panel : transparent;
+        animate background { duration: Theme.quick; }
     }
-    Text {
-        x: 27px; text: root.label; color: root.ink;
-        font-size: 15px; font-weight: 600;
-    }
-    if selected: Rectangle {
-        height: 3px; y: parent.height - self.height;
-        background: Theme.mint; border-radius: 2px;
+    HorizontalLayout {
+        height: 21px; alignment: center; spacing: 9px;
+        Image {
+            width: 21px; height: 21px;
+            source: root.icon; colorize: root.ink;
+        }
+        Text {
+            text: root.label; color: root.ink; vertical-alignment: center;
+            font-size: 15px; font-weight: 600;
+        }
     }
     hit := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.activated(); }
+    }
+}
+
+// One small timer per visible indicator. The idle UI never polls the worker.
+export component ScanRing inherits Rectangle {
+    in property <bool> running: true;
+    private property <int> step;
+    height: self.width;
+    Timer {
+        running: root.running; interval: 80ms;
+        triggered => { root.step = mod(root.step + 1, 12); }
+    }
+    for i in 12: Rectangle {
+        private property <angle> angle: i * 30deg - 90deg;
+        private property <int> lag: mod(root.step + 12 - i, 12);
+        width: root.width * (root.width < 40px ? 0.135 : 0.103);
+        height: self.width; border-radius: self.width / 2;
+        x: (parent.width - self.width) / 2 + parent.width * 0.42 * Math.cos(angle);
+        y: (parent.height - self.height) / 2 + parent.height * 0.42 * Math.sin(angle);
+        background: root.running ? Theme.accent : Theme.faint;
+        opacity: root.running ? max(0.16, 1 - lag * 0.096) : 0.7;
+    }
+    if root.width >= 40px: Image {
+        width: parent.width * 0.32; height: self.width;
+        source: root.running ? @image-url("icons/resume.svg") : @image-url("icons/hold.svg");
     }
 }

@@ -1,9 +1,10 @@
+import { IndexStatus, ScanCenter, ScanNotice } from "index_status.slint";
 import { Theme, Action, Tab } from "common.slint";
 import { WindowControls } from "window_controls.slint";
 import { PlayerAction, PlayerView, PlaybackInfo, Cue } from "player_view.slint";
 export { PlayerAction, PlaybackInfo, Cue }
 import { Feed, VideoData } from "feed.slint";
-import { FolderTile, FolderData, Crumb, Breadcrumbs, Picker } from "folders.slint";
+import { FolderData, Crumb, Breadcrumbs, Picker } from "folders.slint";
 export { VideoData, FolderData, Crumb }
 
 export component AppWindow inherits Window {
@@ -25,8 +26,12 @@ export component AppWindow inherits Window {
     in property <[Crumb]> crumbs;
     in property <string> source-name;
     in property <int> total;
+    in property <int> view-count;
     in property <string> status;
     in property <bool> working;
+    in property <bool> scanning;
+    in property <int> found;
+    in property <bool> missing-previews;
     in property <bool> paused;
     in property <bool> offline;
     in property <float> progress;
@@ -43,6 +48,17 @@ export component AppWindow inherits Window {
     in-out property <string> directory;
     private property <bool> has-source: source-name != "";
     private property <bool> sorting;
+    private property <length> tab-top: title-height + 66px;
+    private property <bool> animate-scan: working && !paused && !offline && problem == ""
+        && !in-player && !choosing && !self.minimized;
+    private property <bool> centered-scan: has-source && scanning && !offline && problem == ""
+        && section == 0 && search == "" && cards.length == 0;
+    private property <bool> nested: section == 1 && directory != "";
+    private property <bool> notice-dismissed;
+    private property <bool> show-notice: scanning && animate-scan && !notice-dismissed
+        && section == 0 && search == "" && cards.length > 0 && !sorting;
+    changed scanning => { root.notice-dismissed = false; }
+    changed paused => { if root.paused { root.notice-dismissed = true; } }
     private property <length> margin: self.width >= 1000px ? 34px : 24px;
     private property <length> body-width: self.width - 2*margin;
     callback query(int, string, string, bool);
@@ -67,6 +83,7 @@ export component AppWindow inherits Window {
     function refresh() { self.query(self.section, self.directory, self.search, self.by-name); }
     function open-picker() {
         surface.focus();
+        self.sorting = false;
         self.choosing = true;
         self.browsing = true;
         self.browse(-1);
@@ -94,7 +111,7 @@ export component AppWindow inherits Window {
                 root.sorting = false;
                 return accept;
             }
-            if event.modifiers.control && (event.text == "f" || event.text == "F")
+            if (event.modifiers.control || event.modifiers.meta) && (event.text == "f" || event.text == "F")
                 && root.has-source && !root.choosing {
                 input.focus();
                 input.select-all();
@@ -116,25 +133,26 @@ export component AppWindow inherits Window {
     search-box := Rectangle {
         visible: root.has-source;
         x: (parent.width - self.width) / 2; y: root.header-offset + 21px;
-        width: min(475px, root.body-width - 410px);
-        height: 42px; border-radius: 11px;
-        background: Theme.panel;
+        width: min(542px, root.body-width - 392px);
+        height: 42px; border-radius: 21px;
+        background: input.has-focus ? Theme.bg : Theme.panel;
+        animate background, border-color { duration: Theme.quick; }
         border-width: 1px;
-        border-color: input.has-focus ? Theme.mint : Theme.line;
+        border-color: input.has-focus ? Theme.accent : Theme.line;
         TouchArea {
             mouse-cursor: text;
             clicked => { input.focus(); }
         }
         Image {
-            x: 14px; width: 21px; height: 21px;
+            x: 16px; width: 21px; height: 21px;
             source: @image-url("icons/search.svg");
-            colorize: input.has-focus ? Theme.mint : Theme.muted;
+            colorize: input.has-focus ? Theme.fg : Theme.muted;
         }
         if input.text == "": Text {
-            x: 45px; text: "Поиск по названию"; font-size: 15px; color: #919da8;
+            x: 48px; text: "Поиск по названию"; font-size: 15px; color: Theme.muted;
         }
         Rectangle {
-            x: 45px; width: parent.width - 85px; clip: true;
+            x: 48px; width: parent.width - 94px; clip: true;
             input := TextInput {
                 property <length> offset;
                 width: max(parent.width, self.preferred-width + 2px);
@@ -150,7 +168,7 @@ export component AppWindow inherits Window {
                 single-line: true; color: Theme.fg; font-size: 15px;
                 vertical-alignment: center;
                 enabled: !root.choosing;
-                selection-background-color: #256b5b;
+                selection-background-color: Theme.focus;
                 selection-foreground-color: #ffffff;
                 edited => { root.refresh(); }
                 accepted => { surface.focus(); }
@@ -166,7 +184,7 @@ export component AppWindow inherits Window {
             }
         }
         if root.search != "": Rectangle {
-            x: parent.width - 37px; width: 37px;
+            x: parent.width - 42px; width: 36px;
             Image {
                 width: 17px; height: 17px;
                 source: @image-url("icons/clear.svg"); colorize: Theme.muted;
@@ -184,104 +202,71 @@ export component AppWindow inherits Window {
     }
 
     if root.has-source: Rectangle {
-        x: root.margin; width: root.body-width; y: root.header-offset + 84px; height: 43px;
-        background: root.offline || root.problem != "" ? #35291f : #191e22;
-        border-radius: 9px;
-        Image {
-            x: 14px; width: 19px; height: 19px;
-            source: root.offline || root.problem != "" ? @image-url("icons/alert.svg") : @image-url("icons/disk.svg");
-            colorize: root.offline || root.problem != "" ? Theme.amber : Theme.muted;
-        }
-        if !root.offline && root.problem == "": Rectangle {
-            library := Text {
-                x: 44px; height: 100%; vertical-alignment: center; color: Theme.fg;
-                width: min(self.preferred-width, root.body-width * (root.working ? 0.21 : 0.45));
-                overflow: elide; text: root.source-name;
-                font-size: 14px; font-weight: 600;
-            }
-            Text {
-                x: library.x + library.width + 14px;
-                color: Theme.muted; text: root.total + " видео"; font-size: 13px;
-            }
-            if !root.working: Rectangle {
-                x: stat.x - 15px; width: 7px; height: 7px; border-radius: 4px;
-                background: Theme.mint;
-            }
-            stat := Text {
-                x: parent.width - self.width - (root.working ? bar.width + 164px : 16px);
-                width: min(self.preferred-width, parent.width * (root.working ? 0.21 : 0.42));
-                text: root.status; font-size: 13px; overflow: elide; color: Theme.muted;
-            }
-            bar := Rectangle {
-                visible: root.working;
-                x: parent.width - self.width - 149px; width: min(172px,parent.width * 0.15);
-                height: 5px; background: #39434a; border-radius: 3px;
-                Rectangle {
-                    x: 0px; width: parent.width * root.progress; border-radius: 3px;
-                    background: root.paused ? Theme.amber : Theme.mint;
-                }
-            }
-            if root.working: Action {
-                x: parent.width - self.width - 7px;
-                height: 31px; width: 127px;
-                label: root.paused ? "Продолжить" : "Пауза";
-                icon: root.paused ? @image-url("icons/play.svg") : @image-url("icons/pause.svg");
-                activated => { root.toggle-pause(); }
-            }
-        }
-        if root.offline || root.problem != "": Text {
-            x: 44px; width: parent.width - 189px;
-            color: Theme.amber; font-size: 14px; overflow: elide;
-            text: root.offline ? "Диск отключён. Библиотека и история сохранены." : root.problem;
-        }
-        if root.offline || root.problem != "": Action {
-            x: parent.width - self.width - 7px; height: 31px; width: 122px;
-            label: "Проверить"; has-icon: false; activated => { root.check-volume(); }
-        }
-    }
-
-    if root.has-source: Rectangle {
-        x: root.margin; width: root.body-width; y: root.header-offset + 138px; height: 51px;
+        x: root.margin; width: root.body-width; y: root.tab-top; height: 48px;
         Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
         Tab {
-            x: 0px; width: 78px; label: "Лента"; icon: @image-url("icons/grid.svg");
+            x: -14px; width: 111px; label: "Лента"; icon: @image-url("icons/grid.svg");
             selected: root.section == 0; activated => { root.switch-to(0); }
         }
         Tab {
-            x: 110px; width: 78px; label: "Папки"; icon: @image-url("icons/folder.svg");
+            x: 100px; width: 110px; label: "Папки"; icon: @image-url("icons/folder.svg");
             selected: root.section == 1; activated => { root.switch-to(1); }
         }
         Tab {
-            x: 220px; width: 209px; label: "Продолжить просмотр"; icon: @image-url("icons/history.svg");
+            x: 214px; width: 237px; label: "Продолжить просмотр"; icon: @image-url("icons/history.svg");
             selected: root.section == 2; activated => { root.switch-to(2); }
         }
+        Rectangle {
+            x: root.section == 0 ? 0px : root.section == 1 ? 114px : 228px;
+            y: parent.height - 3px; height: 3px; border-radius: 2px;
+            width: root.section == 2 ? 209px : 82px;
+            background: Theme.accent;
+            animate x, width { duration: 170ms; easing: ease-out; }
+        }
         if root.section != 2: Rectangle {
-            x: parent.width - self.width; width: 195px; height: 35px;
-            border-radius: 8px; background: hit.has-hover || root.sorting ? Theme.panel : transparent;
+            x: parent.width - self.width; width: root.by-name ? 169px : 211px; height: 36px;
+            border-radius: 18px; background: sort-hit.has-hover || root.sorting ? Theme.hover : Theme.panel;
+            animate background { duration: Theme.quick; }
+            accessible-role: button; accessible-label: "Сортировка";
+            accessible-action-default => { root.sorting = true; }
             Image {
-                x: 10px; width: 18px; height: 18px;
-                source: @image-url("icons/order.svg"); colorize: Theme.muted;
+                x: 15px; width: 19px; height: 19px;
+                source: @image-url("icons/order.svg"); colorize: Theme.fg;
             }
             Text {
-                x: 37px; font-size: 14px; font-weight: 500; color: #d7dce0;
+                x: 43px; font-size: 14px; font-weight: 500; color: Theme.fg;
                 text: root.by-name ? "По названию" : "По дате добавления";
             }
             Image {
-                x: parent.width - 22px; width: 15px; height: 15px;
+                x: parent.width - 30px; width: 16px; height: 16px;
                 source: @image-url("icons/down.svg"); colorize: Theme.muted;
             }
-            hit := TouchArea { mouse-cursor: pointer; clicked => { surface.focus(); root.sorting = true; } }
+            sort-hit := TouchArea { mouse-cursor: pointer; clicked => { surface.focus(); root.sorting = true; } }
         }
     }
-    if root.has-source && root.section == 1: Breadcrumbs {
-        x: root.margin; y: root.header-offset + 190px; width: root.body-width; height: 55px;
+
+    if root.has-source: IndexStatus {
+        x: root.margin; width: root.body-width; y: root.tab-top + 58px; height: 40px;
+        source-name: root.source-name;
+        total: root.search != "" || root.nested || root.section == 2 ? root.view-count : root.total;
+        working: root.working;
+        offline: root.offline; problem: root.problem; status: root.status;
+        paused: root.paused; scanning: root.scanning; found: root.found;
+        missing-previews: root.missing-previews; prominent: root.centered-scan;
+        notice: root.show-notice;
+        progress: root.progress; animate-ring: root.animate-scan;
+        toggle-pause => { root.toggle-pause(); }
+        check-volume => { root.check-volume(); }
+    }
+    if root.has-source && root.nested: Breadcrumbs {
+        x: root.margin; y: root.tab-top + 99px; width: root.body-width; height: 55px;
         items: root.crumbs;
         navigate(path) => { root.directory = path; root.refresh(); }
     }
     grid := Feed {
         visible: root.has-source && !root.in-player;
         x: root.margin; width: root.body-width;
-        y: root.header-offset + (root.section == 1 ? 246px : 210px);
+        y: root.tab-top + (root.nested ? 160px : 112px);
         height: parent.height - self.y;
         cards: root.cards; folders: root.folders;
         continuing: root.section == 2;
@@ -291,35 +276,51 @@ export component AppWindow inherits Window {
             root.refresh();
         }
     }
-    if !root.loading && root.cards.length == 0 && root.folders.length == 0: Rectangle {
+    if root.centered-scan && !root.in-player: ScanCenter {
+        found: root.found; paused: root.paused; active: root.animate-scan;
+        y: max(root.tab-top + 97px, (root.height - self.height) / 2);
+        toggle-pause => { root.toggle-pause(); }
+    }
+    if root.show-notice: ScanNotice {
+        found: root.found;
+        dismiss => { root.notice-dismissed = true; }
+    }
+    if !root.loading && root.cards.length == 0 && root.folders.length == 0 && !root.centered-scan: Rectangle {
         y: root.has-source ? grid.y : 80px; height: parent.height - self.y;
         Rectangle {
-            height: root.has-source ? 144px : 221px;
+            height: root.has-source ? 158px : 242px;
             Rectangle {
-                width: 82px; height: 74px; y: 0px;
-                background: #19332e; border-radius: 21px;
+                width: 80px; height: 80px; y: 0px;
+                background: Theme.panel; border-radius: 40px;
                 Image {
-                    width: 39px; height: 39px;
-                    colorize: Theme.mint;
+                    width: 37px; height: 37px;
+                    colorize: Theme.fg;
                     source: !root.has-source ? @image-url("icons/folder.svg") :
                         root.search != "" ? @image-url("icons/search.svg") :
                         root.section == 2 ? @image-url("icons/history.svg") : @image-url("icons/film.svg");
                 }
+                if !root.has-source: Rectangle {
+                    x: 50px; y: 50px; width: 30px; height: 30px; border-radius: 15px;
+                    border-color: Theme.bg; border-width: 3px; background: Theme.accent;
+                    Image { width: 13px; height: 13px; source: @image-url("icons/resume.svg"); }
+                }
             }
             Text {
-                y: 91px; height: 31px; font-size: 22px; font-weight: 650;
+                y: 98px; height: 32px; font-size: 23px; font-weight: 650;
                 horizontal-alignment: center; color: Theme.fg;
-                text: !root.has-source ? "Выберите папку с видео" : root.search != "" ? "Ничего не найдено" :
-                    root.section == 2 ? "Нет начатых видео" : root.working ? "Идёт сканирование" : "В папке нет видео";
+                text: !root.has-source ? "Выберите папку с видео" : root.offline ? "Диск отключён" :
+                    root.search != "" ? "Ничего не найдено" :
+                    root.section == 2 ? "Нет начатых видео" : "В папке нет видео";
             }
             Text {
-                y: 129px; height: 23px; font-size: 15px; horizontal-alignment: center; color: Theme.muted;
-                text: !root.has-source ? "«Кадр» найдёт видео в этой папке и во всех вложенных папках." :
+                y: 136px; height: 23px; font-size: 15px; horizontal-alignment: center; color: Theme.muted;
+                text: !root.has-source ? "«Кадр» найдёт видео в выбранной папке и её подпапках." :
+                    root.offline ? "Подключите диск и нажмите «Проверить»." :
                     root.search != "" ? "Попробуйте изменить запрос." :
                     root.section == 2 ? "Здесь появятся видео, которые вы не досмотрели." : "";
             }
             if !root.has-source: Action {
-                y: 178px; width: 191px; height: 43px; label: "Выбрать папку";
+                y: 188px; width: 194px; height: 44px; label: "Выбрать папку";
                 icon: @image-url("icons/add.svg"); primary: true; activated => { root.open-picker(); }
             }
         }
@@ -328,15 +329,15 @@ export component AppWindow inherits Window {
     if root.sorting: Rectangle {
         TouchArea { clicked => { root.sorting = false; } }
         Rectangle {
-            x: parent.width - root.margin - self.width; y: root.header-offset + 185px; width: 218px; height: 91px;
-            background: #20262c; border-radius: 10px; border-width: 1px; border-color: #39434a;
+            x: parent.width - root.margin - self.width; y: root.tab-top + 49px; width: 229px; height: 101px;
+            background: Theme.popup; border-radius: 14px; border-width: 1px; border-color: Theme.line;
             for label[i] in ["По дате добавления","По названию"]: Rectangle {
-                x: 6px; y: 6px + i * 40px; width: parent.width - 12px; height: 39px;
-                border-radius: 6px; background: option-hit.has-hover ? #333d45 : transparent;
+                x: 6px; y: 6px + i * 45px; width: parent.width - 12px; height: 44px;
+                border-radius: 9px; background: option-hit.has-hover ? #ffffff1f : transparent;
                 Text { x: 11px; text: label; color: Theme.fg; font-size: 14px; }
                 if root.by-name == (i == 1): Image {
                     x: parent.width - 29px; width: 18px; height: 18px;
-                    colorize: Theme.mint; source: @image-url("icons/check.svg");
+                    colorize: Theme.fg; source: @image-url("icons/check.svg");
                 }
                 option-hit := TouchArea {
                     mouse-cursor: pointer;

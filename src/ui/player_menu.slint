@@ -1,3 +1,4 @@
+import { Theme } from "common.slint";
 import { ListView } from "std-widgets.slint";
 import { PlayerAction, PlaybackInfo, Cue } from "player_controls.slint";
 
@@ -52,7 +53,7 @@ export component PlayerMenu inherits Rectangle {
     private property <int> count: seeking ? chapters.length : choices.length;
     private property <string> title: seeking ? "Главы" : page == Page.speed ? "Скорость воспроизведения" :
         page == Page.audio ? "Звуковая дорожка" : "Субтитры";
-    background: #080808df; border-radius: 12px; clip: true;
+    background: Theme.popup; border-radius: 12px; clip: true;
     width: overview ? 562px : 400px;
     height: min(available-height, overview ? 160px : 60px + 44px * count);
     TouchArea {}
