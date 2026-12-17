@@ -1,6 +1,7 @@
 import { IndexStatus, ScanCenter } from "index_status.slint";
 import { Theme, Action, Tab } from "common.slint";
 import { WindowControls } from "window_controls.slint";
+import { VersionButton, UpdatePanel } from "updates.slint";
 import { PlayerAction, PlayerView, PlaybackInfo, Cue } from "player_view.slint";
 export { PlayerAction, PlaybackInfo, Cue }
 import { Feed, VideoData } from "feed.slint";
@@ -37,6 +38,12 @@ export component AppWindow inherits Window {
     in property <float> progress;
     in property <string> problem;
     in property <bool> loading: true;
+    in property <string> app-version;
+    in property <string> new-version;
+    in property <string> update-status;
+    in property <bool> checking-updates;
+    out property <bool> updates-open;
+    callback check-updates();
     in property <[string]> choices;
     in property <string> location;
     in property <string> choose-error;
@@ -52,7 +59,7 @@ export component AppWindow inherits Window {
     private property <bool> ready: has-source && !loading;
     private property <bool> nested: section == 1 && directory != "";
     private property <bool> warning: offline || problem != "";
-    changed loading => { if root.loading { root.sorting = false; surface.focus(); } }
+    changed loading => { if root.loading { root.sorting = false; root.updates-open = false; surface.focus(); } }
     private property <length> margin: self.width >= 1000px ? 34px : 24px;
     private property <length> body-width: self.width - 2*margin;
     callback query(int, string, string, bool);
@@ -103,12 +110,13 @@ export component AppWindow inherits Window {
     surface := FocusScope {
         key-pressed(event) => {
             if event.text == Key.Escape {
+                root.updates-open = false;
                 root.choosing = false;
                 root.sorting = false;
                 return accept;
             }
             if (event.modifiers.control || event.modifiers.meta) && (event.text == "f" || event.text == "F")
-                && root.ready && !root.choosing && !root.in-player {
+                && root.ready && !root.choosing && !root.in-player && !root.updates-open {
                 input.focus();
                 input.select-all();
                 return accept;
@@ -120,7 +128,7 @@ export component AppWindow inherits Window {
     search-box := Rectangle {
         visible: root.ready;
         x: root.margin; y: root.header-offset + 21px;
-        width: root.body-width - 195px;
+        width: root.body-width - 313px;
         height: 42px; border-radius: 21px;
         background: input.has-focus ? Theme.bg : Theme.panel;
         animate background, border-color { duration: Theme.quick; }
@@ -154,7 +162,7 @@ export component AppWindow inherits Window {
                 }
                 single-line: true; color: Theme.fg; font-size: 15px;
                 vertical-alignment: center;
-                enabled: root.ready && !root.choosing && !root.in-player;
+                enabled: root.ready && !root.choosing && !root.in-player && !root.updates-open;
                 selection-background-color: Theme.focus;
                 selection-foreground-color: #ffffff;
                 edited => { root.refresh(); }
@@ -304,6 +312,23 @@ export component AppWindow inherits Window {
                 y: 188px; width: 194px; height: 44px; label: "Выбрать папку";
                 icon: @image-url("icons/add.svg"); primary: true; activated => { root.open-picker(); }
             }
+        }
+    }
+
+    if !root.loading && !root.in-player: VersionButton {
+        x: parent.width - root.margin - self.width - (root.ready || root.warning ? 191px : 0px);
+        y: root.header-offset + 21px;
+        version: root.app-version; available: root.new-version != "";
+        activated => { surface.focus(); root.updates-open = true; }
+    }
+    if root.updates-open: Rectangle {
+        TouchArea { clicked => { root.updates-open = false; } }
+        UpdatePanel {
+            x: parent.width - root.margin - self.width; y: root.header-offset + 72px;
+            installed: root.app-version; latest: root.new-version;
+            status: root.update-status; checking: root.checking-updates;
+            dismiss => { root.updates-open = false; }
+            check => { root.check-updates(); }
         }
     }
 

@@ -7,6 +7,7 @@ mod library;
 mod picker;
 mod playback;
 mod timeline;
+mod updates;
 mod volume_events;
 
 use cards::Cards;
@@ -100,6 +101,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .name("library-views".into())
         .spawn(move || library.run(rx))?;
     let _events = volume_events::listen(tx.clone());
+    updates::bind(&window);
     let result = window.run();
     let _ = tx.send(Request::Quit);
     service.join().map_err(|_| "Library thread panicked")?;
@@ -160,6 +162,28 @@ mod tests {
         ui.set_working(false);
         click(1168., 172.);
         assert!(!ui.get_paused());
+
+        // The update check has its own button and must not affect indexing.
+        let weak = ui.as_weak();
+        ui.on_check_updates(move || {
+            let ui = weak.unwrap();
+            assert!(!ui.get_checking_updates());
+            ui.set_checking_updates(true);
+        });
+        click(940., 58.);
+        assert!(ui.get_updates_open());
+        click(915., 217.);
+        assert!(ui.get_checking_updates());
+        click(915., 217.); // A second click while busy is ignored.
+        assert!(!ui.get_paused());
+        click(620., 300.);
+        assert!(!ui.get_updates_open());
+        ui.set_source_name("".into());
+        window.set_size(LogicalSize::new(760., 520.));
+        click(690., 58.);
+        assert!(ui.get_updates_open());
+        click(707., 117.);
+        assert!(!ui.get_updates_open());
         ui.hide().unwrap();
     }
 
