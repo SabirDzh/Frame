@@ -4,6 +4,12 @@ import { VideoTime } from "player_controls.slint";
 import { Scrollbar } from "scrollbar.slint";
 import { FolderTile, FolderData } from "folders.slint";
 
+export struct CardPalette {
+    surface: color,
+    title: color,
+    detail: color,
+}
+
 export struct VideoData {
     key: string,
     relative: string,
@@ -12,9 +18,36 @@ export struct VideoData {
     duration: string,
     detail: string,
     preview: image,
+    palette: CardPalette,
     ready: bool,
     failed: bool,
     fraction: float,
+}
+
+// Only the backdrop expands. The thumbnail, text, buttons and pointer
+// targets stay in place, even when the pointer crosses between two tiles.
+export component CardHighlight inherits Rectangle {
+    in property <CardPalette> palette;
+    in property <bool> active;
+    private property <bool> tinted: palette.surface != transparent;
+    private property <color> tint: tinted ? palette.surface : Theme.panel;
+    private property <float> reveal: active ? 1 : 0;
+    private property <duration> transition-time: active ? 300ms : 160ms;
+    out property <color> heading: active && tinted ? palette.title : Theme.fg;
+    out property <color> secondary: !active ? Theme.muted : tinted ? palette.detail : #bebebe;
+    animate reveal, heading, secondary {
+        duration: root.transition-time;
+        easing: cubic-bezier(0.18, 0.75, 0.22, 1);
+    }
+    // The cover or first frame can arrive while the pointer is stationary.
+    animate tint { duration: root.active ? Theme.quick : 0ms; easing: ease-out; }
+    Rectangle {
+        visible: root.reveal > 0;
+        width: parent.width * (0.90 + 0.10 * root.reveal);
+        height: parent.height * (0.90 + 0.10 * root.reveal);
+        border-radius: 17px;
+        background: root.tint.with-alpha(root.reveal);
+    }
 }
 
 export enum PreviewControl { audio, subtitles }
@@ -62,6 +95,7 @@ component PreviewButton inherits TouchArea {
 }
 
 component VideoTile inherits Rectangle {
+    in property <length> inset;
     callback play();
     callback hover(string,bool);
     callback seek(float);
@@ -103,6 +137,12 @@ component VideoTile inherits Rectangle {
     accessible-label: "Смотреть " + video.title;
     accessible-action-default => { root.play(); }
     in property <VideoData> video;
+    highlight := CardHighlight {
+        x: -root.inset; y: -root.inset;
+        width: root.width + 2 * root.inset; height: hit.height + 2 * root.inset;
+        palette: root.video.palette;
+        active: hit.enabled && (hit.has-hover || root.dragging);
+    }
     art := Rectangle {
         y: 0px; height: root.width * 9 / 16;
         background: Theme.panel;
@@ -138,18 +178,6 @@ component VideoTile inherits Rectangle {
                 text: root.video.duration; vertical-alignment: center;
                 horizontal-alignment: center;
                 font-size: 12px; font-weight: 600; color: #ffffff;
-            }
-        }
-        Rectangle {
-            opacity: hit.has-hover && root.video.key != "" && !root.live ? 1 : 0;
-            visible: self.opacity > 0;
-            animate opacity { duration: Theme.quick; }
-            background: #00000024;
-            Rectangle {
-                width: hit.pressed ? 44px : 52px; height: self.width;
-                border-radius: self.width / 2; background: Theme.overlay;
-                animate width { duration: Theme.quick; }
-                Image { width: 24px; height: 24px; source: @image-url("icons/resume.svg"); }
             }
         }
         if root.live: Rectangle {
@@ -210,16 +238,16 @@ component VideoTile inherits Rectangle {
     }
     Text {
         x: 1px; y: art.height + 11px; width: root.width - 35px; height: 21px;
-        text: root.video.title; color: Theme.fg; font-size: 16px; font-weight: 600;
+        text: root.video.title; color: highlight.heading; font-size: 16px; font-weight: 600;
         overflow: elide;
     }
     if root.video.folder != "": Image {
         x: 1px; y: art.height + 37px; width: 15px; height: 15px;
-        source: @image-url("icons/folder.svg"); colorize: Theme.muted;
+        source: @image-url("icons/folder.svg"); colorize: highlight.secondary;
     }
     Text {
         x: 22px; y: art.height + 35px; width: root.width - 23px; height: 18px;
-        text: root.video.folder; color: Theme.muted; font-size: 13px;
+        text: root.video.folder; color: highlight.secondary; font-size: 13px;
         overflow: elide;
     }
     hit := TouchArea {
@@ -306,16 +334,19 @@ export component Feed inherits Rectangle {
     private property <length> tile-width: floor((self.width - (columns - 1) * 20px) / columns / 1px) * 1px;
     private property <int> folder-rows: ceil(folders.length / columns);
     private property <int> video-rows: ceil(cards.length / columns);
+    // Let the first row and outer columns draw the full 12px surround.
+    private property <length> inset: 12px;
     list := ListView {
-        x: 0px; width: root.width + 4px; height: root.height;
+        x: -root.inset; y: -root.inset;
+        width: root.width + 2 * root.inset; height: root.height + root.inset;
         horizontal-scrollbar-policy: always-off;
         vertical-scrollbar-policy: always-off;
         for row[i] in root.folder-rows + root.video-rows: Rectangle {
-            width: root.width;
+            width: list.width;
             height: i < root.folder-rows ? 94px : root.tile-width * 9 / 16 + 82px;
             if i < root.folder-rows: Rectangle {
                 for col[j] in min(root.columns,root.folders.length - i * root.columns): FolderTile {
-                    x: j * (root.tile-width + 20px); y: 0px;
+                    x: root.inset + j * (root.tile-width + 20px); y: root.inset;
                     width: root.tile-width; height: 76px;
                     folder: root.folders[i * root.columns + j];
                     enter => { root.enter(self.folder.name); }
@@ -323,8 +354,9 @@ export component Feed inherits Rectangle {
             }
             if i >= root.folder-rows: Rectangle {
                 for col[j] in min(root.columns,root.cards.length - (i - root.folder-rows) * root.columns): VideoTile {
-                    x: j * (root.tile-width + 20px); y: 0px;
-                    width: root.tile-width; height: parent.height;
+                    x: root.inset + j * (root.tile-width + 20px); y: root.inset;
+                    width: root.tile-width; height: parent.height - root.inset;
+                    inset: root.inset;
                     video: root.cards[(i - root.folder-rows) * root.columns + j];
                     preview-enabled: root.preview-enabled;
                     hover-id: root.requested == root.hover-id ? root.hover-id : "";

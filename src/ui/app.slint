@@ -9,9 +9,9 @@ import { UpdatePanel } from "updates.slint";
 import { PreviewSettingsPanel } from "preview_settings.slint";
 import { PlayerAction, PlayerView, PlaybackOptions, PlaybackInfo, Cue } from "player_view.slint";
 export { PlayerAction, PlaybackOptions, PlaybackInfo, Cue }
-import { Feed, VideoData, PreviewTracks, PreviewControl } from "feed.slint";
+import { Feed, VideoData, CardPalette, PreviewTracks, PreviewControl } from "feed.slint";
 import { FolderData, Crumb, Breadcrumbs, Picker } from "folders.slint";
-export { VideoData, FolderData, Crumb, PreviewTracks, PreviewControl }
+export { VideoData, CardPalette, FolderData, Crumb, PreviewTracks, PreviewControl }
 
 // Only a transition requested by the player may be undone by the player.
 enum VideoDisplay { inherit-window, embedded, owns-screen }

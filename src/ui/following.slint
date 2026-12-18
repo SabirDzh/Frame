@@ -1,6 +1,6 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "common.slint";
-import { VideoData } from "feed.slint";
+import { VideoData, CardHighlight } from "feed.slint";
 import { Scrollbar } from "scrollbar.slint";
 
 // A row fills three equal slots, including the final, incomplete row.
@@ -13,9 +13,11 @@ component Choice inherits Rectangle {
     accessible-role: button;
     accessible-label: "Смотреть " + video.title;
     accessible-action-default => { if root.video.key != "" { root.choose(root.video.key); } }
-    background: hit.pressed ? #303030 : hit.has-hover && hit.enabled ? #1c1c1c : transparent;
-    border-radius: 14px;
-    animate background { duration: Theme.quick; }
+    highlight := CardHighlight {
+        y: -root.gutter / 2; height: parent.height + root.gutter / 2;
+        palette: root.video.palette;
+        active: hit.enabled && hit.has-hover;
+    }
     art := Rectangle {
         y: 0px; width: root.width - root.gutter; height: self.width * 9 / 16;
         background: Theme.panel; border-radius: root.compact ? 6px : 8px; clip: true;
@@ -45,18 +47,18 @@ component Choice inherits Rectangle {
     }
     title := Text {
         x: art.x; y: art.height + (root.compact ? 7px : 9px); width: art.width;
-        text: root.video.title; color: Theme.fg;
+        text: root.video.title; color: highlight.heading;
         font-size: root.compact ? 14px : 16px; font-weight: 600;
         max-lines: 2; wrap: word-wrap; overflow: elide;
     }
     folder := Text {
         x: art.x; y: title.y + title.height + 5px; width: art.width;
-        text: root.video.folder; color: Theme.muted;
+        text: root.video.folder; color: highlight.secondary;
         font-size: root.compact ? 12px : 14px; overflow: elide;
     }
     Text {
         x: art.x; y: folder.y + folder.height + 2px; width: art.width;
-        text: root.video.detail; color: Theme.muted;
+        text: root.video.detail; color: highlight.secondary;
         font-size: root.compact ? 12px : 14px; overflow: elide;
     }
     hit := TouchArea {
@@ -99,14 +101,14 @@ export component FollowingPanel inherits TouchArea {
     }
     list := ListView {
         y: root.top; x: root.margin - root.gutter / 2;
-        width: 3 * root.slot; height: root.panel-height;
+        width: 3 * root.slot; height: root.panel-height + root.gutter / 2;
         horizontal-scrollbar-policy: always-off;
         vertical-scrollbar-policy: always-off;
         for row[i] in ceil(root.cards.length / 3): TouchArea {
             height: root.row-height; width: list.width;
             scroll-event(e) => { root.scroll-by(e.delta-y); return accept; }
             for column[j] in min(3, root.cards.length - i * 3): Choice {
-                x: j * root.slot; y: 0px;
+                x: j * root.slot; y: root.gutter / 2;
                 width: root.slot; height: parent.height - root.gutter / 2;
                 video: root.cards[i * 3 + j]; gutter: root.gutter; compact: root.compact;
                 choose(key) => { if root.opened { root.choose(key); } }

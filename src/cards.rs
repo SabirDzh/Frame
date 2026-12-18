@@ -1,3 +1,5 @@
+mod palette;
+
 use super::{AppWindow, Request, VideoData};
 use local_video_library::db::VideoCard;
 use slint::{Image, Model, ModelNotify, ModelTracker, Rgb8Pixel, SharedPixelBuffer};
@@ -249,14 +251,30 @@ impl Cards {
             return;
         }
         let bytes = pixels.as_ref().map_or(0, |p| p.as_bytes().len());
-        let image = pixels.map(Image::from_rgb8);
         if let Some(i) = self.find(id, |tile| {
+            if let Some(image) = &pixels {
+                tile.data.palette = palette::sample(image, |p| [p.r, p.g, p.b]);
+            }
             tile.bytes = bytes;
-            tile.data.ready = image.is_some();
-            tile.data.failed = image.is_none();
-            tile.data.preview = image.unwrap_or_default();
+            tile.data.ready = pixels.is_some();
+            tile.data.failed = pixels.is_none();
+            tile.data.preview = pixels.map(Image::from_rgb8).unwrap_or_default();
         }) {
             self.trim_previews(id);
+            self.notify.row_changed(i);
+        }
+    }
+
+    // A card can start playing before the indexer has produced a JPEG.
+    pub fn first_frame(&self, id: i64, frame: &local_video_library::player::Frame) {
+        let mut changed = false;
+        if let Some(i) = self.find(id, |tile| {
+            if tile.data.palette.surface.alpha() == 0 {
+                tile.data.palette = palette::sample(frame, |p| [p.r, p.g, p.b]);
+                changed = true;
+            }
+        }) && changed
+        {
             self.notify.row_changed(i);
         }
     }
@@ -443,9 +461,24 @@ mod tests {
         assert!(matches!(rx.try_recv(),Ok(Request::Preview(3,1,name)) if name=="1.jpg"));
         cards.preview(2, first, Some(Pixels::new(1, 1)));
         assert!(!cards.row_data(1).unwrap().ready);
-        cards.preview(3, first, Some(Pixels::new(1, 1)));
+        assert_eq!(cards.row_data(1).unwrap().palette.surface.alpha(), 0);
+        let mut frame = local_video_library::player::Frame::new(1, 1);
+        frame.make_mut_slice()[0] = slint::Rgba8Pixel::new(255, 0, 0, 255);
+        cards.first_frame(first, &frame);
+        let live = cards.row_data(1).unwrap().palette;
+        assert!(live.surface.red() > live.surface.blue());
+        frame.make_mut_slice()[0] = slint::Rgba8Pixel::new(0, 255, 0, 255);
+        cards.first_frame(first, &frame);
+        assert_eq!(cards.row_data(1).unwrap().palette, live);
+        let mut cover = Pixels::new(1, 1);
+        cover.make_mut_slice()[0] = Rgb8Pixel::new(0, 0, 255);
+        cards.preview(3, first, Some(cover));
+        cards.first_frame(first, &frame);
         cards.set_progress(3, first, 0.75);
         cards.set_progress(2, first, 0.25);
+        let color = cards.row_data(1).unwrap().palette.surface;
+        assert!(color.blue() > color.green() && color.blue() > color.red());
+        assert_eq!(cards.row_data(0).unwrap().palette.surface.alpha(), 0);
         assert_eq!(cards.row_data(1).unwrap().fraction, 0.75);
         assert_eq!(cards.row_data(0).unwrap().fraction, 0.);
         assert!(cards.row_data(1).unwrap().ready);

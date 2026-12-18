@@ -9,6 +9,9 @@ flowchart TD
     Main -->|mpsc| L["library.rs · Library"]
     L -->|страницы и превью| C["cards.rs · Cards"]
     C --> UI
+    C --> CP["cards/palette.rs · оттенки обложки"]
+    CP --> CH["feed.slint · CardHighlight"]
+    CH --> UI
     L --> W["scanner/worker.rs"]
     W --> S["scanner/mod.rs · обход"]
     W --> F["media_tools.rs · FFmpeg / ffprobe"]
@@ -54,6 +57,7 @@ flowchart TD
 | `index` | Индексация, загрузка, пауза, очередь | `src/ui/index_status.slint#component ScanCenter` → `src/library.rs#Request::Toggle =>` → `src/scanner/worker.rs#fn set_pause` → `src/db/queue.rs#fn set_user_paused` | `worker_pause_persists` |
 | `thumb` | Превью JPEG, FFmpeg, таймаут | `src/scanner/worker.rs#fn process(` → `src/scanner/media_tools.rs#fn extract(` → `src/scanner/media_tools.rs#fn run_capped` → `src/db/queue.rs#fn finish_job` | `real_media_short_long` |
 | `feed` | Лента, карточки, кэш превью, виртуализация | `src/ui/feed.slint#component Feed` → `src/cards.rs#fn row_data` → `src/library.rs#Request::Page(view` → `src/db/videos.rs#fn query_feed_page` | `model_is_lazy` |
+| `highlight` | Анимация карточки и цвет фона при наведении | `src/cards.rs#fn preview(` → `src/cards.rs#fn first_frame(` → `src/cards/palette.rs#fn sample<` → `src/ui/feed.slint#component CardHighlight` → `src/ui/following.slint#highlight := CardHighlight` → `src/main.rs#fn check_card_highlight` | `card_palette_` |
 | `search` | Поиск по названию, задержка ввода, LIKE | `src/ui/app.slint#search-box :=` → `src/ui/app.slint#search-delay :=` → `src/main.rs#window.on_query` → `src/db/videos.rs#fn pattern(` → `src/db/videos.rs#fn query_feed_page` | `sparse_search_hint` |
 | `sort` | Сортировка по имени и дате добавления | `src/ui/app.slint#<bool> title-order:` → `src/main.rs#window.on_query` → `src/library.rs#fn load_view` → `src/db/videos.rs#fn title_key` → `src/db/videos.rs#fn query_feed_page` | `series_sort` |
 | `folders` | Папки, хлебные крошки | `src/ui/folders.slint#component Breadcrumbs` → `src/library.rs#fn load_view` → `src/db/videos.rs#fn child_folders` | `feed_pagination_and_folders` |

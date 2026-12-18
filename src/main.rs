@@ -324,6 +324,7 @@ mod tests {
         ui.set_new_version("".into());
         click(620., 300.);
         assert!(!ui.get_updates_open());
+        check_card_highlight(&ui, advance);
         check_inline_preview(&ui, advance);
 
         // The first card of row two moves as the grid grows, up to five columns.
@@ -358,6 +359,82 @@ mod tests {
         assert!(!ui.get_updates_open());
         check_player_layout(&ui, advance);
         ui.hide().unwrap();
+    }
+
+    fn check_card_highlight(ui: &super::AppWindow, advance: impl Fn(u64)) {
+        use slint::{
+            Color, ComponentHandle, Image, LogicalPosition, Rgb8Pixel, SharedPixelBuffer,
+            platform::WindowEvent,
+        };
+        let window = ui.window();
+        let move_to = |x, y| {
+            window.dispatch_event(WindowEvent::PointerMoved {
+                position: LogicalPosition::new(x, y),
+            })
+        };
+        ui.set_preview_autoplay(false);
+        let mut pixels = SharedPixelBuffer::new(32, 18);
+        pixels.make_mut_slice().fill(Rgb8Pixel::new(193, 26, 34));
+        ui.set_cards(
+            [
+                super::VideoData {
+                    key: "1".into(),
+                    title: "Тёплый свет".into(),
+                    folder: "Кино".into(),
+                    ready: true,
+                    preview: Image::from_rgb8(pixels),
+                    palette: super::CardPalette {
+                        surface: Color::from_rgb_u8(40, 20, 20),
+                        title: Color::from_rgb_u8(255, 224, 224),
+                        detail: Color::from_rgb_u8(220, 164, 164),
+                    },
+                    ..Default::default()
+                },
+                super::VideoData {
+                    key: "2".into(),
+                    ..Default::default()
+                },
+            ]
+            .as_slice()
+            .into(),
+        );
+        move_to(12., 150.);
+        advance(340);
+        let at = |x: usize, y: usize| y * 1220 + x;
+        let panel = at(27, 278);
+        let idle = window.take_snapshot().unwrap();
+        move_to(102., 381.); // Hovering the caption highlights the whole card.
+        advance(1);
+        window.take_snapshot().unwrap();
+        advance(100);
+        let entering = window.take_snapshot().unwrap();
+        advance(235);
+        let active = window.take_snapshot().unwrap();
+        let bg = idle.as_slice()[panel];
+        let red = active.as_slice()[panel];
+        assert!(red.r > red.g + 15 && red.r < 50, "missing tint {red:?}");
+        for (x, y) in [(165, 198), (314, 278), (170, 420)] {
+            assert_eq!(active.as_slice()[at(x, y)], red, "border at {x},{y}");
+        }
+        assert_ne!(entering.as_slice()[at(31, 278)], bg);
+        assert_eq!(entering.as_slice()[at(22, 278)], bg);
+        // The thumbnail itself should not shift, darken or acquire a play overlay.
+        for y in 222..342 {
+            let row = at(50, y)..at(288, y);
+            assert_eq!(&active.as_slice()[row.clone()], &idle.as_slice()[row]);
+        }
+        move_to(444., 265.);
+        advance(1);
+        window.take_snapshot().unwrap();
+        advance(210);
+        let next = window.take_snapshot().unwrap();
+        assert_eq!(next.as_slice()[panel], bg);
+        let grey = next.as_slice()[at(322, 278)];
+        assert!(grey.r > bg.r && grey.r == grey.b && grey.g == grey.r);
+        move_to(12., 150.);
+        advance(1);
+        advance(340);
+        ui.set_cards(Default::default());
     }
 
     fn check_inline_preview(ui: &super::AppWindow, advance: impl Fn(u64)) {

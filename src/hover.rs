@@ -224,21 +224,26 @@ impl Hover {
                 .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(60))
             && let Some(frame) = self.engine.take_frame()
         {
+            let first = self.last.is_none();
             self.last = Some(now);
             self.refresh_tracks(now);
             let tracks = self.tracks.clone();
             let queued = self.queued.clone();
             queued.store(true, Ordering::Release);
-            let id = self.id.to_string();
+            let id = self.id;
+            let key = id.to_string();
             let elapsed = self.position as f32 / 1000.;
             let duration = self.length as f32 / 1000.;
             if ui
                 .upgrade_in_event_loop(move |w| {
+                    if first {
+                        crate::Cards::with(&w, |cards| cards.first_frame(id, &frame));
+                    }
                     w.set_hover_tracks(tracks);
                     w.set_hover_duration(duration);
                     w.set_hover_elapsed(elapsed);
                     w.set_hover_image(Image::from_rgba8(frame));
-                    w.set_hover_id(id.into());
+                    w.set_hover_id(key.into());
                     queued.store(false, Ordering::Release);
                 })
                 .is_err()
