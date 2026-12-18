@@ -19,6 +19,9 @@ flowchart TD
     P --> DB
     P -->|пауза индексации| W
     P --> V["player/ · LibVLC"]
+    P --> Q["timeline/ · кадры для перемотки"]
+    Q --> V
+    Q --> UI
     L --> H["hover.rs"]
     H --> V
     P --> T["translation/ · по запросу"]
@@ -49,11 +52,12 @@ flowchart TD
 | `hover` | Превью видео при наведении | `src/ui/feed.slint#component VideoTile` → `src/main.rs#window.on_hover_video` → `src/hover.rs#fn open(` → `src/player/mod.rs#fn new_preview` | `hover_video_is_small` |
 | `play` | Плеер, открытие, остановка | `src/ui/player_view.slint#component PlayerView` → `src/library.rs#fn dispatch` → `src/playback.rs#fn open(` → `src/player/mod.rs#fn open_file` | `libvlc_stop_and_reopen` |
 | `frame` | Кадр, размер, размытие, LibVLC | `src/player/vlc_ffi.rs#struct Api` → `src/player/frames.rs#struct Surface` → `src/playback.rs#fn tick(` → `src/backdrop.rs#fn blurred` → `src/ui/player_view.slint#canvas :=` | `background_softens_edges` |
-| `window` | Полный экран, мини-плеер, PiP, заголовок | `src/surfaces.rs#struct Fullscreen` → `src/ui/mini_player.slint#component MiniWindow` → `src/ui/window_controls.slint#component WindowControls` → `src/main.rs#with_titlebar_transparent` | `library_controls_and_video_layout` |
+| `window` | Полный экран, мини-плеер, PiP, заголовок | `src/ui/app.slint#function set-video-fullscreen` → `src/surfaces.rs#struct Fullscreen` → `src/ui/mini_player.slint#component MiniWindow` → `src/ui/window_controls.slint#component WindowControls` → `src/main.rs#with_titlebar_transparent` | `library_controls_and_video_layout` |
 | `keys` | Горячие клавиши, раскладка | `src/ui/player_keys.slint#key-pressed` → `src/surfaces.rs#fn bind(` → `src/playback.rs#fn command` | `library_controls_and_video_layout` |
 | `speed` | Скорость, настройки | `src/ui/player_controls.slint#global Speeds` → `src/ui/player_menu.slint#component PlayerMenu` → `src/player/mod.rs#fn set_rate` | `libvlc_local_video` |
 | `audio` | Звук, громкость, дорожки | `src/ui/player_controls.slint#component VolumeButton` → `src/playback.rs#fn command` → `src/player/mod.rs#fn set_audio_track` → `src/player/audio_tests.rs#fn decodes_two` | `decodes_two_distinct` |
 | `seek` | Перемотка, главы, превью на шкале | `src/ui/player_controls.slint#component SeekBar` → `src/timeline.rs#fn remember` → `src/player/mod.rs#fn seek_ms` | `seek_preview_is_bounded` |
+| `scrub` | Точная перемотка, жест вверх, лента кадров | `src/ui/player_view.slint#refine(s) =>` → `src/ui/precise_seek.slint#component PreciseSeek` → `src/timeline/sampling.rs#fn sample_batch` → `src/playback.rs#PlayerAction::BeginScrub =>` → `src/main.rs#fn check_precise_seek` | `precise_seek` |
 | `end` | Конец видео, повтор, автопереход | `src/ui/end_actions.slint#component EndActions` → `src/playback.rs#fn command` → `src/playback.rs#fn tick(` → `src/db/playback.rs#fn neighbor` | `replay_reopens` |
 | `next` | Следующие видео, каталог поверх плеера | `src/ui/player_view.slint#function set-catalog` → `src/ui/following.slint#component FollowingPanel` → `src/cards.rs#fn following(` → `src/library.rs#Request::FollowingPage` → `src/db/videos.rs#fn following_page` → `src/playback.rs#fn choose_following` | `following_` |
 | `history` | Недавние, продолжить просмотр, позиция | `src/playback.rs#fn save(` → `src/db/playback.rs#fn save_position` → `src/db/videos.rs#fn query_feed_page` | `continue_feed` |

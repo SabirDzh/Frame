@@ -1,8 +1,13 @@
-//! Presentation of local seek data. No additional reader, decoder or file cache.
+//! Seek data for one video. The two sets of samples share a fixed memory budget.
+mod sampling;
 use crate::Cue;
 use local_video_library::player::{Chapter, Frame};
+pub use sampling::Sampler;
 use slint::{Image, Rgb8Pixel, SharedPixelBuffer};
-use std::sync::{Arc, Mutex};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+};
 
 pub fn clock(ms: i64) -> String {
     let seconds = ms.max(0) / 1000;
@@ -52,23 +57,39 @@ pub fn cues(chapters: Vec<Chapter>, length: i64) -> Vec<Cue> {
 
 // The decoder makes every frame opaque. Keep only the three color bytes
 // in each of the 96 samples (at most 224 * 126 pixels each).
-// Only sample frames already being delivered by the player. A miss shows
-// the time alone instead of passing off a distant frame as the seek target.
 const SLOTS: usize = 96;
-type Slot = Option<(i64, SharedPixelBuffer<Rgb8Pixel>)>;
+const ON_DEMAND: usize = 32;
+type Sample = (i64, SharedPixelBuffer<Rgb8Pixel>);
+
+#[derive(Default)]
+struct Cache {
+    playback: Vec<Option<Sample>>,
+    requested: VecDeque<Sample>,
+}
+
+impl Cache {
+    fn closest(&self, ms: i64, tolerance: u64) -> Option<&Sample> {
+        self.requested
+            .iter()
+            .chain(self.playback.iter().flatten())
+            .min_by_key(|(t, _)| ms.abs_diff(*t))
+            .filter(|(t, _)| ms.abs_diff(*t) <= tolerance)
+    }
+}
 
 #[derive(Clone, Default)]
-pub struct Previews(Arc<Mutex<Vec<Slot>>>);
+pub struct Previews(Arc<Mutex<Cache>>);
 
 impl Previews {
     pub fn remember(&self, frame: &Frame, ms: i64, length: i64) {
         if length <= 0 || !(0..length).contains(&ms) || frame.width() == 0 || frame.height() == 0 {
             return;
         }
-        let slot = (ms as f64 / length as f64 * SLOTS as f64) as usize;
-        let mut slots = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let slot = (ms as f64 / length as f64 * (SLOTS - ON_DEMAND) as f64) as usize;
+        let mut data = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let slots = &mut data.playback;
         if slots.is_empty() {
-            slots.resize(SLOTS, None);
+            slots.resize(SLOTS - ON_DEMAND, None);
         }
         let Some(cell) = slots.get_mut(slot) else {
             return;
@@ -76,6 +97,10 @@ impl Previews {
         if cell.is_some() {
             return;
         }
+        *cell = Some((ms, Self::shrink(frame)));
+    }
+
+    fn shrink(frame: &Frame) -> SharedPixelBuffer<Rgb8Pixel> {
         let (w, h) = (frame.width(), frame.height());
         let scale = (224.0 / w as f32).min(126.0 / h as f32).min(1.0);
         let width = ((w as f32 * scale).round() as u32).max(1);
@@ -92,17 +117,23 @@ impl Previews {
                 *pixel = Rgb8Pixel::new(p.r, p.g, p.b);
             }
         }
-        *cell = Some((ms, sample));
+        sample
     }
 
-    pub fn lookup(&self, ms: i64) -> Image {
+    fn insert(&self, ms: i64, frame: &Frame) {
+        let sample = Self::shrink(frame);
+        let mut data = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if data.requested.len() == ON_DEMAND {
+            data.requested.pop_front();
+        }
+        data.requested.push_back((ms, sample));
+    }
+
+    pub fn lookup(&self, ms: i64, tolerance: u64) -> Image {
         self.0
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .flatten()
-            .min_by_key(|(t, _)| ms.abs_diff(*t))
-            .filter(|(t, _)| ms.abs_diff(*t) <= 1200)
+            .closest(ms, tolerance.min(1200))
             .map(|(_, sample)| Image::from_rgb8(sample.clone()))
             .unwrap_or_default()
     }
@@ -154,10 +185,16 @@ mod tests {
         let previews = Previews::default();
         let frame = Frame::new(1920, 1080);
         previews.remember(&frame, 1000, 60000);
-        assert_eq!(previews.lookup(1040).size().width, 224);
-        assert_eq!(previews.lookup(1040).size().height, 126);
-        assert_eq!(previews.lookup(3000).size().width, 0);
-        assert_eq!(previews.0.lock().unwrap().len(), SLOTS);
+        assert_eq!(previews.lookup(1040, 1200).size().width, 224);
+        assert_eq!(previews.lookup(1040, 1200).size().height, 126);
+        assert_eq!(previews.lookup(3000, 1200).size().width, 0);
+        for i in 0..50 {
+            previews.insert(i * 100, &frame);
+        }
+        assert_eq!(previews.lookup(0, 10).size().width, 0);
+        assert_eq!(previews.lookup(4900, 10).size().width, 224);
+        let cache = previews.0.lock().unwrap();
+        assert_eq!(cache.playback.len() + cache.requested.len(), SLOTS);
     }
 
     #[test]
@@ -165,10 +202,10 @@ mod tests {
         let first = Previews::default();
         let frame = Frame::new(1080, 1920);
         first.remember(&frame, 4000, 30000);
-        assert_eq!(first.lookup(4000).size().height, 126);
+        assert_eq!(first.lookup(4000, 1200).size().height, 126);
         let second = Previews::default();
         second.remember(&frame, 0, 0);
         second.remember(&Frame::new(0, 0), 4000, 30000);
-        assert_eq!(second.lookup(4000).size().width, 0);
+        assert_eq!(second.lookup(4000, 1200).size().width, 0);
     }
 }

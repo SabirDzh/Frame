@@ -14,6 +14,10 @@ mod translation;
 mod updates;
 mod volume_events;
 
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod common;
+
 use cards::Cards;
 use local_video_library::{
     config::AppPaths,
@@ -592,7 +596,104 @@ mod tests {
         key("л".into());
         assert!(actions.borrow().is_empty());
         window.set_fullscreen(false);
+        check_precise_seek(ui, &advance);
         check_mini(ui);
+    }
+
+    fn check_precise_seek(ui: &super::AppWindow, advance: &impl Fn(u64)) {
+        use super::PlayerAction as A;
+        use slint::{
+            ComponentHandle, Image, LogicalPosition, Rgb8Pixel, SharedPixelBuffer,
+            platform::{Key, PointerEventButton, WindowEvent},
+        };
+        use std::{cell::RefCell, rc::Rc};
+        let window = ui.window();
+        let actions = Rc::new(RefCell::new(Vec::new()));
+        let sent = actions.clone();
+        ui.on_control(move |a, v| sent.borrow_mut().push((a, v)));
+        let jobs = Rc::new(RefCell::new(Vec::new()));
+        let requests = jobs.clone();
+        ui.on_request_samples(move |t, step, radius, length| {
+            requests.borrow_mut().push((t, step, radius, length));
+        });
+        ui.on_preview(|t, _, rev| {
+            let mut pixels = SharedPixelBuffer::new(16, 9);
+            pixels
+                .make_mut_slice()
+                .fill(Rgb8Pixel::new(23, t as u8, rev as u8));
+            Image::from_rgb8(pixels)
+        });
+        ui.set_playback(super::PlaybackInfo {
+            seconds: 600.,
+            fraction: 0.1,
+            paused: true,
+            ..Default::default()
+        });
+        ui.invoke_show_player();
+        let drag = |x, y, ex, ey| {
+            let button = PointerEventButton::Left;
+            let position = LogicalPosition::new(x, y);
+            window.dispatch_event(WindowEvent::PointerMoved { position });
+            window.dispatch_event(WindowEvent::PointerPressed { position, button });
+            let position = LogicalPosition::new(ex, ey);
+            window.dispatch_event(WindowEvent::PointerMoved { position });
+            window.dispatch_event(WindowEvent::PointerReleased { position, button });
+        };
+        let key = |text: slint::SharedString| {
+            window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            window.dispatch_event(WindowEvent::KeyReleased { text });
+        };
+        let draw = || {
+            let _ = window.take_snapshot().unwrap();
+            advance(120);
+            window.take_snapshot().unwrap()
+        };
+        let _ = draw();
+        drag(400., 541., 400., 541.);
+        assert_eq!(actions.take(), [(A::Seek, 0.5)]);
+        let _ = draw();
+        assert!(
+            jobs.borrow()
+                .iter()
+                .any(|&(t, step, _, _)| t == 300. && step == 0.)
+        );
+        // A pull consumes the original release, and showing the strip does
+        // not seek the movie or change playback history.
+        drag(400., 541., 400., 457.);
+        ui.set_preview_revision(116);
+        let pixels = draw();
+        assert_eq!(actions.take(), [(A::BeginScrub, 0.)]);
+        assert!(
+            jobs.borrow().iter().any(|&(t, step, radius, len)| t == 300.
+                && step == 10.
+                && radius >= 3
+                && len == 600.)
+        );
+        assert_eq!(pixels.as_slice()[552 * 800 + 400].r, 255);
+        assert_eq!(pixels.as_slice()[552 * 800 + 335].b, 116);
+        drag(400., 555., 552., 555.);
+        key(Key::RightArrow.into());
+        key(" ".into());
+        let result = actions.take();
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].0, A::PlayAt);
+        assert!((result[0].1 - 291. / 600.).abs() < 0.0001);
+        assert_eq!(jobs.borrow().last().unwrap().0, -1.);
+        window.set_fullscreen(true);
+        for cancel_key in [true, false] {
+            let _ = draw();
+            drag(206., 541., 206., 480.);
+            let _ = draw();
+            if cancel_key {
+                key(Key::Escape.into());
+            } else {
+                drag(770., 478., 770., 478.);
+            }
+            assert_eq!(actions.take(), [(A::BeginScrub, 0.), (A::CancelScrub, 0.)]);
+            assert!(window.is_fullscreen());
+        }
+        ui.invoke_hide_player();
+        window.set_fullscreen(false);
     }
 
     fn check_mini(ui: &super::AppWindow) {
@@ -604,6 +705,42 @@ mod tests {
         let mini = MiniWindow::new().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         super::surfaces::bind(ui, &mini, tx);
+        // The library was already in a fullscreen Space. Neither Escape,
+        // the player button, another video, nor PiP may take it out.
+        let win = ui.window();
+        win.set_fullscreen(true);
+        ui.invoke_show_player();
+        assert!(ui.get_video_fullscreen());
+        let escape = slint::platform::Key::Escape;
+        win.dispatch_event(WindowEvent::KeyPressed {
+            text: escape.into(),
+        });
+        win.dispatch_event(WindowEvent::KeyReleased {
+            text: escape.into(),
+        });
+        assert!(
+            win.is_fullscreen(),
+            "Esc left the library's fullscreen Space"
+        );
+        assert!(!ui.get_video_fullscreen());
+        assert!(rx.try_recv().is_err());
+        ui.invoke_control(A::Fullscreen, 0.);
+        ui.invoke_show_player();
+        assert!(ui.get_video_fullscreen());
+        ui.invoke_control(A::Pip, 0.);
+        assert!(win.is_fullscreen() && ui.get_pip());
+        mini.invoke_control(A::Fullscreen, 0.);
+        assert!(win.is_fullscreen() && !ui.get_pip() && ui.get_video_fullscreen());
+        ui.invoke_hide_player();
+        assert!(win.is_fullscreen());
+        // A player that requested native fullscreen must release it on Back.
+        win.set_fullscreen(false);
+        ui.invoke_show_player();
+        ui.invoke_control(A::Fullscreen, 0.);
+        ui.invoke_show_player();
+        assert!(win.is_fullscreen());
+        ui.invoke_hide_player();
+        assert!(!win.is_fullscreen());
         ui.set_playback(super::PlaybackInfo {
             rate: local_video_library::player::NORMAL_RATE,
             volume: 35,

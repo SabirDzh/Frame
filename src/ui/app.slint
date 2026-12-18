@@ -10,6 +10,9 @@ import { Feed, VideoData } from "feed.slint";
 import { FolderData, Crumb, Breadcrumbs, Picker } from "folders.slint";
 export { VideoData, FolderData, Crumb }
 
+// Only a transition requested by the player may be undone by the player.
+enum VideoDisplay { inherit-window, embedded, owns-screen }
+
 export component AppWindow inherits Window {
     title: "Frame";
     icon: @image-url("icons/mark.svg");
@@ -102,7 +105,9 @@ export component AppWindow inherits Window {
     in property <[VideoData]> following;
     callback play-following(string);
     in property <[Cue]> chapters;
-    pure callback preview(float) -> image;
+    in property <int> preview-revision;
+    pure callback preview(float, float, int) -> image;
+    callback request-samples(float, float, int, float);
     in property <[string]> audio-tracks;
     in property <[string]> subtitle-tracks;
     in property <[string]> sources;
@@ -110,6 +115,7 @@ export component AppWindow inherits Window {
     in property <bool> translation-busy;
     in property <string> caption;
     out property <bool> translating: player.translating;
+    out property <bool> refining: player.refining;
     callback inspect-captions();
     callback translate-captions(int,string,string);
     callback cancel-translation();
@@ -117,11 +123,36 @@ export component AppWindow inherits Window {
     in-out property <bool> in-player;
     in-out property <bool> pip;
     private property <bool> watching: in-player && !pip;
+    private property <VideoDisplay> display-mode;
+    out property <bool> video-fullscreen: watching && self.full-screen && display-mode != VideoDisplay.embedded;
+    callback native-fullscreen(bool);
+    changed full-screen => {
+        if !self.full-screen { self.display-mode = VideoDisplay.inherit-window; }
+    }
+    public function set-video-fullscreen(enter: bool) {
+        if enter {
+            if !self.full-screen {
+                self.display-mode = VideoDisplay.owns-screen;
+                self.native-fullscreen(true);
+            } else if self.display-mode == VideoDisplay.embedded {
+                self.display-mode = VideoDisplay.inherit-window;
+            }
+        } else {
+            if self.display-mode == VideoDisplay.owns-screen { self.native-fullscreen(false); }
+            self.display-mode = self.full-screen ? VideoDisplay.embedded : VideoDisplay.inherit-window;
+        }
+    }
     callback sync-mini();
-    public function detach() { player.deactivate(); root.pip = true; surface.focus(); }
+    public function detach() { self.set-video-fullscreen(false); player.deactivate(); root.pip = true; surface.focus(); }
     public function attach() { root.pip = false; if root.in-player { player.activate(); } }
     public function show-player() { root.in-player = true; if !root.pip { player.activate(); } }
-    public function hide-player() { player.deactivate(); root.in-player = false; surface.focus(); }
+    public function hide-player() {
+        self.set-video-fullscreen(false);
+        self.display-mode = VideoDisplay.inherit-window;
+        player.deactivate();
+        root.in-player = false;
+        surface.focus();
+    }
     search-delay := Timer {
         running: false;
         interval: 150ms;
@@ -464,9 +495,11 @@ export component AppWindow inherits Window {
         following: root.following;
         play-following(key) => { root.play-following(key); }
         has-previous: root.has-previous;
-        has-next: root.has-next; full: root.full-screen;
+        has-next: root.has-next; full: root.video-fullscreen;
         chapters: root.chapters;
-        preview(f) => { return root.preview(f); }
+        preview-revision: root.preview-revision;
+        preview(f,tolerance,revision) => { return root.preview(f,tolerance,revision); }
+        request-samples(at,step,radius) => { root.request-samples(at,step,radius,root.playback.seconds); }
         audio-tracks: root.audio-tracks; subtitle-tracks: root.subtitle-tracks;
         error: root.player-error;
         sources: root.sources; caption: root.caption;

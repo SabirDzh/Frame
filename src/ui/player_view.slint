@@ -2,6 +2,7 @@ import { TranslationPanel, Caption } from "translation.slint";
 import { EndActions } from "end_actions.slint";
 import { VideoData } from "feed.slint";
 import { FollowingPanel } from "following.slint";
+import { PreciseSeek } from "precise_seek.slint";
 import { PlayerKeys } from "player_keys.slint";
 import { Theme } from "common.slint";
 import { PlayerAction, PlaybackInfo, Cue, PlayerButton, VolumeButton, SeekBar } from "player_controls.slint";
@@ -51,7 +52,11 @@ export component PlayerView inherits Rectangle {
         }
     }
     in property <[Cue]> chapters;
-    pure callback preview(float) -> image;
+    in property <int> preview-revision;
+    pure callback preview(float,float,int) -> image;
+    callback request-samples(float,float,int);
+    out property <bool> refining;
+    private property <float> initial-seek;
     callback action(PlayerAction, float);
     private property <Page> page: Page.closed;
     private property <bool> zoomed;
@@ -76,6 +81,8 @@ export component PlayerView inherits Rectangle {
         self.wake();
     }
     public function deactivate() {
+        self.refining = false;
+        self.request-samples(-1,0,0);
         self.catalog = false;
         self.page = Page.closed;
         self.pulse = false;
@@ -137,7 +144,7 @@ export component PlayerView inherits Rectangle {
         triggered => { self.stop(); root.pulse = false; }
     }
     keys := PlayerKeys {
-        active: root.visible && !root.translating;
+        active: root.visible && !root.translating && !root.refining;
         info: root.info;
         audio-count: root.audio-tracks.length;
         sub-count: root.subtitle-tracks.length;
@@ -225,7 +232,7 @@ export component PlayerView inherits Rectangle {
             }
         }
         overlay := Rectangle {
-            opacity: root.toolbar * root.transport-opacity; visible: self.opacity > 0;
+            opacity: root.toolbar * root.transport-opacity; visible: self.opacity > 0 && !root.refining;
             if root.full: Rectangle {
                 height: 136px; y: 0px;
                 background: @linear-gradient(180deg,#00000099,#00000000);
@@ -358,9 +365,16 @@ export component PlayerView inherits Rectangle {
             }
             bar := SeekBar {
                 x: 12px; width: parent.width - 24px; y: parent.height - 70px - root.rise;
-                info: root.info; enabled: root.ready && root.page == Page.closed;
+                info: root.info; enabled: root.visible && root.ready && root.page == Page.closed && !root.refining && !root.catalog;
                 chapters: root.chapters;
-                preview(s) => { return root.preview(s); }
+                revision: root.preview-revision;
+                preview(s,rev) => { return root.preview(s,1.2,rev); }
+                sample(s) => { if !root.refining { root.request-samples(s,0,0); } }
+                refine(s) => {
+                    root.initial-seek = s;
+                    root.do(PlayerAction.begin-scrub,0);
+                    root.refining = true;
+                }
                 seek(f) => { root.do(PlayerAction.seek,f); }
             }
         }
@@ -381,6 +395,17 @@ export component PlayerView inherits Rectangle {
         name: root.catalog ? "Свернуть (Esc)" : "Далее в папке";
         show-tip: false;
         activate => { root.set-catalog(!root.catalog); }
+    }
+    if root.refining && root.ready: PreciseSeek {
+        initial: root.initial-seek; duration: root.info.seconds;
+        revision: root.preview-revision; chapters: root.chapters;
+        preview(s,tolerance,rev) => { return root.preview(s,tolerance,rev); }
+        request-samples(s,step,radius) => { root.request-samples(s,step,radius); }
+        finish(play,fraction) => {
+            root.refining = false;
+            root.request-samples(-1,0,0);
+            root.do(play ? PlayerAction.play-at : PlayerAction.cancel-scrub, fraction);
+        }
     }
     if root.translating: TranslationPanel {
         sources: root.sources; busy: root.translation-busy; status: root.translation-status;

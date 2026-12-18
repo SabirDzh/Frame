@@ -6,7 +6,7 @@ export global Speeds {
     out property <int> last: labels.length - 1;
 }
 
-export enum PlayerAction { back, toggle, seek, skip, volume, speed, audio, subtitles, fullscreen, next, previous, autoplay, pip, step }
+export enum PlayerAction { back, toggle, seek, skip, volume, speed, audio, subtitles, fullscreen, next, previous, autoplay, pip, step, begin-scrub, cancel-scrub, play-at }
 
 export struct PlaybackInfo {
     elapsed: string,
@@ -117,7 +117,7 @@ export component VolumeButton inherits TouchArea {
     }
 }
 
-component Segment inherits Rectangle {
+export component Segment inherits Rectangle {
     in property <float> head;
     in property <float> pointer;
     in property <bool> hovering;
@@ -145,20 +145,37 @@ component TimeLabel inherits Rectangle {
     }
 }
 
+export global VideoTime {
+    pure function padded(n:int) -> string { return (n < 10 ? "0" : "") + n; }
+    public pure function timestamp(s:float) -> string {
+        return (s >= 3600 ? floor(s / 3600) + ":" + padded(mod(floor(s / 60), 60)) : "" + floor(s / 60))
+            + ":" + padded(mod(floor(s),60));
+    }
+}
+
 export component SeekBar inherits Rectangle {
     in property <PlaybackInfo> info;
     in property <[Cue]> chapters;
     in property <bool> enabled;
-    out property <bool> hovering: hit.has-hover || hit.pressed;
+    in property <int> revision;
+    private property <bool> lifted;
+    out property <bool> hovering: root.enabled && root.info.seconds > 0 && (hit.has-hover || hit.pressed);
     private property <float> pointer: clamp(hit.mouse-x / self.width,0,1);
     private property <float> head: hit.pressed ? pointer : clamp(info.fraction,0,1);
     private property <float> at: pointer * info.seconds;
-    pure callback preview(float) -> image;
+    pure callback preview(float, int) -> image;
+    callback sample(float);
+    callback refine(float);
     callback seek(float);
-    pure function padded(n:int) -> string { return (n < 10 ? "0" : "") + n; }
-    pure function timestamp(s:float) -> string {
-        return (s >= 3600 ? floor(s / 3600) + ":" + padded(mod(floor(s / 60), 60)) : "" + floor(s / 60))
-            + ":" + padded(mod(floor(s),60));
+    // Let quick pointer passes go by without starting a decoder.
+    changed hovering => {
+        if self.hovering { wait.start(); wait.restart(); }
+        else { wait.stop(); if self.enabled { self.sample(-1); } }
+    }
+    changed at => { if self.hovering { wait.start(); wait.restart(); } }
+    wait := Timer {
+        running: false; interval: 90ms;
+        triggered => { self.stop(); if root.hovering { root.sample(root.at); } }
     }
     height: 22px;
     accessible-role: AccessibleRole.slider; accessible-label: "Перемотка";
@@ -185,14 +202,30 @@ export component SeekBar inherits Rectangle {
         enabled: root.enabled && root.info.seconds > 0;
         mouse-cursor: MouseCursor.pointer;
         pointer-event(e) => {
-            if e.button == PointerEventButton.left && e.kind == PointerEventKind.up { root.seek(root.pointer); }
+            if e.button == PointerEventButton.left && e.kind == PointerEventKind.down { root.lifted = false; }
+            if e.button == PointerEventButton.left && e.kind == PointerEventKind.up && !root.lifted {
+                root.seek(root.pointer);
+            }
+        }
+        moved => {
+            if self.pressed && !root.lifted && self.mouse-y < -26px {
+                root.lifted = true;
+                root.refine(root.at);
+            }
         }
     }
     if root.hovering: Rectangle {
         width: 244px; height: 180px;
         x: clamp(root.pointer * root.width - self.width / 2,0px,root.width - self.width);
         y: -self.height - 18px;
-        private property <image> sample: root.preview(root.at);
+        private property <image> sample: root.preview(root.at, root.revision);
+        Rectangle {
+            y: sample.width > 0 ? -40px : 106px; width: hint.preferred-width + 46px; height: 34px;
+            x: clamp((parent.width - self.width) / 2,-parent.x,root.width - self.width - parent.x);
+            border-radius: 17px; background: #080808bb;
+            Image { x: 8px; width: 22px; height: 22px; source: @image-url("icons/raise.svg"); }
+            hint := Text { x: 32px; text: "Потяните вверх для точной перемотки"; color: white; font-size: 13px; }
+        }
         if sample.width > 0: Rectangle {
             height: 137px; y: 0px;
             background: black; border-radius: 9px; clip: true;
@@ -200,10 +233,10 @@ export component SeekBar inherits Rectangle {
             Rectangle { border-width: 1.4px; border-radius: 9px; border-color: white; }
         }
         if root.chapters.length == 0: TimeLabel {
-            y: 148px; label: root.timestamp(root.at);
+            y: 148px; label: VideoTime.timestamp(root.at);
         }
         for cue[i] in root.chapters: TimeLabel {
-            y: 148px; label: root.timestamp(root.at) + "    " + cue.label;
+            y: 148px; label: VideoTime.timestamp(root.at) + "    " + cue.label;
             visible: root.pointer >= cue.fraction && (i + 1 >= root.chapters.length || root.pointer < root.chapters[i + 1].fraction);
         }
     }

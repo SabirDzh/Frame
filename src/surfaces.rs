@@ -114,6 +114,7 @@ fn media_keys(window: &slint::Window, app: &AppWindow, mini: bool) {
         };
         if !app.get_in_player()
             || app.get_translating()
+            || app.get_refining()
             || app.get_pip() != mini
             || event.state != ElementState::Pressed
             || event.repeat
@@ -142,23 +143,28 @@ pub fn bind(app: &AppWindow, mini: &MiniWindow, tx: Sender<Request>) {
         }
     });
     let full = Fullscreen::default();
+    let main = app.as_weak();
+    app.on_native_fullscreen(move |enter| {
+        if let Some(app) = main.upgrade() {
+            full.set(app.window(), enter);
+        }
+    });
     let (main, pop) = (app.as_weak(), mini.as_weak());
     app.on_control(move |op, value| {
         let (Some(app), Some(mini)) = (main.upgrade(), pop.upgrade()) else {
             return;
         };
         match op {
-            PlayerAction::Fullscreen => {
-                let enter = app.get_pip() || !app.window().is_fullscreen();
+            PlayerAction::Fullscreen if app.get_in_player() => {
+                let enter = !app.get_video_fullscreen();
                 if app.get_pip() {
                     restore(&app, &mini, true);
                 }
-                full.set(app.window(), enter);
+                app.invoke_set_video_fullscreen(enter);
             }
             PlayerAction::Pip if app.get_pip() => restore(&app, &mini, true),
             PlayerAction::Pip => {
                 if app.get_in_player() && app.get_has_frame() {
-                    full.set(app.window(), false);
                     detach(&app, &mini);
                 }
             }

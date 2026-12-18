@@ -52,6 +52,8 @@ struct Item {
     chapters_read: bool,
     length: i64,
     previews: Previews,
+    _sampler: timeline::Sampler,
+    resume_after_scrub: bool,
     position: i64,
     seek_started: Option<Instant>,
     // A delayed UI callback for the previous file must never gate the first frame of a replay.
@@ -189,7 +191,9 @@ impl Playback {
         let preview_reader = previews.clone();
         let volume = self.volume.unwrap_or(100);
         send(ui, move |w| {
-            w.on_preview(move |seconds| preview_reader.lookup((seconds * 1000.) as i64));
+            w.on_preview(move |seconds, tolerance, _revision| {
+                preview_reader.lookup((seconds * 1000.).round() as i64, (tolerance * 1000.) as u64)
+            });
             w.set_chapters(Default::default());
             w.set_player_title(title.into());
             w.set_has_next(next.is_some());
@@ -247,6 +251,8 @@ impl Playback {
             chapter_starts: vec![],
             chapters_read: false,
             length: video.duration_ms.unwrap_or_default(),
+            _sampler: timeline::Sampler::bind(source, previews.clone(), ui),
+            resume_after_scrub: false,
             previews,
             frame_queued: Arc::default(),
             received_frame: false,
@@ -307,14 +313,25 @@ impl Playback {
             }
             PlayerAction::Step if !item.paused || item.ended => {}
             PlayerAction::Step if value > 0. => engine.next_frame(),
-            PlayerAction::Seek | PlayerAction::Skip | PlayerAction::Step => {
+            PlayerAction::BeginScrub => {
+                if !item.ended && engine.state() == State::Playing {
+                    item.resume_after_scrub = true;
+                    engine.set_paused(true);
+                }
+            }
+            PlayerAction::CancelScrub => {
+                if std::mem::take(&mut item.resume_after_scrub) && !item.ended {
+                    engine.set_paused(false);
+                }
+            }
+            PlayerAction::Seek | PlayerAction::PlayAt | PlayerAction::Skip | PlayerAction::Step => {
                 let len = if item.ended {
                     item.length
                 } else {
                     engine.duration_ms()
                 };
                 if len > 0 {
-                    let time = if op == PlayerAction::Seek {
+                    let time = if matches!(op, PlayerAction::Seek | PlayerAction::PlayAt) {
                         (value.clamp(0., 1.) as f64 * len as f64).round() as i64
                     } else if op == PlayerAction::Step {
                         let Some(interval) = engine.nominal_frame_ms() else {
@@ -332,6 +349,10 @@ impl Playback {
                         return Ok(Advance::Play(item.id, Some(pos)));
                     }
                     engine.seek_ms(pos);
+                    if op == PlayerAction::PlayAt {
+                        item.resume_after_scrub = false;
+                        engine.set_paused(false);
+                    }
                     item.position = pos;
                     item.seek_started = Some(Instant::now());
                     if pos == 0 {
@@ -573,7 +594,8 @@ impl Playback {
         let _ = self.stop(db, worker);
         self.visible = true;
         send(ui, |w| {
-            w.on_preview(|_| Image::default());
+            w.on_preview(|_, _, _| Image::default());
+            w.on_request_samples(|_, _, _, _| {});
             w.set_chapters(Default::default());
             w.set_player_error(
                 "Не удалось открыть видео. Проверьте файл и подключение диска.".into(),
@@ -608,10 +630,8 @@ impl Playback {
     ) -> Result<()> {
         let result = self.stop(db, worker);
         send(ui, |w| {
-            if w.window().is_fullscreen() {
-                w.invoke_control(PlayerAction::Fullscreen, 0.);
-            }
-            w.on_preview(|_| Image::default());
+            w.on_preview(|_, _, _| Image::default());
+            w.on_request_samples(|_, _, _, _| {});
             w.set_chapters(Default::default());
             clear_picture(&w);
             crate::cards::Cards::with_following(&w, |m| m.reset(0, 0));
@@ -627,13 +647,71 @@ pub enum Advance {
 }
 
 #[cfg(test)]
-#[path = "../tests/common/mod.rs"]
-mod common;
-
-#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::common;
     use std::{fs, thread};
+
+    #[test]
+    fn precise_seek_cancel_restores_pause_and_only_play_at_saves_the_target() {
+        let temp = common::Temp::new();
+        let db = Db::open(&temp.path().join("test.db")).unwrap();
+        let root = volume::save_root(temp.path()).unwrap();
+        fs::write(
+            temp.path().join("1.mp4"),
+            include_bytes!("../tests/fixtures/tones.mp4"),
+        )
+        .unwrap();
+        let id = db.upsert_scanned_file("1.mp4", 8, 0).unwrap();
+        let ui = Weak::<AppWindow>::default();
+        let mut playback = Playback {
+            volume: Some(0),
+            ..Default::default()
+        };
+        playback
+            .open(&db, Some(&root), None, &ui, id, None)
+            .unwrap();
+        let wait_for = |p: &mut Playback, state| {
+            let start = Instant::now();
+            loop {
+                assert!(start.elapsed() < Duration::from_secs(8));
+                assert!(matches!(p.tick(&db, &ui).unwrap(), Advance::Stay));
+                if p.current.as_ref().unwrap().received_frame
+                    && p.engine.as_ref().unwrap().state() == state
+                {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(12));
+            }
+        };
+        wait_for(&mut playback, State::Playing);
+        playback.command(&db, PlayerAction::BeginScrub, 0.).unwrap();
+        wait_for(&mut playback, State::Paused);
+        let before = db.position(id).unwrap();
+        playback
+            .command(&db, PlayerAction::CancelScrub, 0.)
+            .unwrap();
+        assert_eq!(db.position(id).unwrap(), before);
+        wait_for(&mut playback, State::Playing);
+        playback.command(&db, PlayerAction::Toggle, 0.).unwrap();
+        wait_for(&mut playback, State::Paused);
+        let before = db.position(id).unwrap();
+        playback.command(&db, PlayerAction::BeginScrub, 0.).unwrap();
+        playback
+            .command(&db, PlayerAction::CancelScrub, 0.)
+            .unwrap();
+        assert_eq!(db.position(id).unwrap(), before);
+        assert_eq!(playback.engine.as_ref().unwrap().state(), State::Paused);
+        playback.command(&db, PlayerAction::BeginScrub, 0.).unwrap();
+        playback.command(&db, PlayerAction::PlayAt, 0.5).unwrap();
+        wait_for(&mut playback, State::Playing);
+        assert!(
+            db.position(id)
+                .unwrap()
+                .is_some_and(|ms| (3800..=4200).contains(&ms))
+        );
+        playback.close(&db, None, &ui).unwrap();
+    }
 
     #[test]
     fn end_holds_last_picture_replays_and_clears_history() {

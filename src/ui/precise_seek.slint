@@ -1,0 +1,157 @@
+import { PlayerButton, Cue, Segment, VideoTime } from "player_controls.slint";
+import { Theme } from "common.slint";
+
+// The position is provisional until the user presses play. Only the visible
+// interval and a one-tile margin on either side need images.
+export component PreciseSeek inherits Rectangle {
+    in property <float> duration;
+    in property <float> initial;
+    in property <int> revision;
+    in property <[Cue]> chapters;
+    pure callback preview(float,float,int) -> image;
+    callback request-samples(float,float,int);
+    callback finish(bool,float);
+    private property <float> at;
+    private property <float> fraction: clamp(at / max(0.001,duration),0,1);
+    private property <float> step: min(10, max(0.04, duration / 24));
+    private property <length> tile: max(152px, min(224px, self.width / 6), self.width / 20);
+    private property <int> radius: ceil(self.width / (2 * tile)) + 1;
+    private property <int> middle: round(at / step);
+    private property <image> current: self.preview(at,min(step / 2,1.2),revision);
+    private property <length> line-y: self.height - strip.height - 2px;
+    background: #070707dd;
+    clip: true;
+    init => {
+        root.at = clamp(root.initial,0,root.duration);
+        keyboard.focus();
+        root.load();
+    }
+    function load() { root.request-samples(root.at,root.step,root.radius); }
+    function shift(seconds:float) { self.at = clamp(seconds,0,self.duration); }
+    function choose() { self.finish(true,self.fraction); }
+    changed at => { settle.start(); settle.restart(); }
+    changed radius => { settle.start(); settle.restart(); }
+    settle := Timer {
+        running: false; interval: 65ms;
+        triggered => { self.stop(); root.load(); }
+    }
+    keyboard := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Escape {
+                if !e.repeat { root.finish(false,0); }
+            } else if e.text == Key.Return || e.text == " " || e.text == "k" || e.text == "K" || e.text == "л" || e.text == "Л" {
+                if !e.repeat { root.choose(); }
+            } else if e.text == Key.LeftArrow || e.text == Key.RightArrow {
+                root.shift(root.at + (e.text == Key.LeftArrow ? -1 : 1) * (e.modifiers.shift ? 5 : 1));
+            } else if e.text == Key.Home { root.shift(0); }
+            else if e.text == Key.End { root.shift(root.duration); }
+            return accept;
+        }
+    }
+    if root.current.width > 0: Image {
+        source: root.current; width: 100%; height: 100%; image-fit: contain;
+        opacity: 0.5;
+    }
+    Rectangle {
+        height: 200px; y: root.line-y - self.height;
+        background: @linear-gradient(180deg,#00000000,#000000bb);
+    }
+    // Consume gestures above the strip so a scroll cannot open the next-video grid.
+    TouchArea {
+        clicked => { root.choose(); }
+        scroll-event(event) => { root.scroll(event.delta-x,event.delta-y); return accept; }
+    }
+    function scroll(dx:length,dy:length) {
+        self.shift(self.at - (abs(dx) > abs(dy) ? dx : dy) / self.tile * self.step);
+    }
+    strip := Rectangle {
+        y: parent.height - self.height; height: min(126px, root.tile * 9 / 16);
+        background: #0c0c0c; clip: true;
+        for i in 2 * root.radius + 1: Rectangle {
+            private property <float> sample-time: (root.middle + i - root.radius) * root.step;
+            private property <image> still: root.preview(sample-time, min(0.12,root.step / 4),root.revision);
+            visible: sample-time >= 0 && sample-time < root.duration;
+            x: (parent.width - self.width) / 2 + (sample-time - root.at) / root.step * self.width;
+            width: root.tile; height: parent.height;
+            background: mod(i,2) == 0 ? #1c1c1e : #242426;
+            if still.width > 0: Image {
+                width: 100%; height: 100%; source: still; image-fit: cover;
+            }
+            if still.width == 0: Text {
+                text: VideoTime.timestamp(sample-time); font-size: 13px; color: #bdbdbd;
+                horizontal-alignment: center;
+            }
+            Rectangle { x: 0px; width: 1px; background: #00000028; }
+        }
+        Rectangle { width: 4px; background: #00000066; }
+        Rectangle { width: 2px; background: white; }
+        TouchArea {
+            private property <length> start;
+            private property <float> origin;
+            private property <bool> dragging;
+            mouse-cursor: pointer;
+            accessible-role: slider; accessible-label: "Точная перемотка";
+            accessible-value: round(root.at);
+            scroll-event(e) => { root.scroll(e.delta-x,e.delta-y); return accept; }
+            pointer-event(e) => {
+                if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                    self.start = self.mouse-x;
+                    self.origin = root.at;
+                    self.dragging = false;
+                } else if e.button == PointerEventButton.left && e.kind == PointerEventKind.up && !self.dragging {
+                    root.shift(root.at + (self.mouse-x - self.width / 2) / root.tile * root.step);
+                }
+            }
+            moved => {
+                if self.pressed && (self.dragging || abs(self.mouse-x - self.start) > 3px) {
+                    self.dragging = true;
+                    root.shift(self.origin + (self.start - self.mouse-x) / root.tile * root.step);
+                }
+            }
+        }
+    }
+    rail := Rectangle {
+        x: 12px; width: parent.width - 24px; height: 22px; y: root.line-y - self.height / 2;
+        if root.chapters.length == 0: Segment { head: root.fraction; }
+        for chapter[i] in root.chapters: Segment {
+            private property <float> end: i + 1 < root.chapters.length ? root.chapters[i+1].fraction : 1;
+            private property <float> span: max(0.000001, end - chapter.fraction);
+            x: chapter.fraction * parent.width;
+            width: max(0px, parent.width * span - (i + 1 < root.chapters.length ? 4px : 0px));
+            head: (root.fraction - chapter.fraction) / span;
+        }
+        Rectangle {
+            x: parent.width * root.fraction - self.width / 2;
+            width: 13px; height: 13px; background: Theme.accent; border-radius: 7px;
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            pointer-event(e) => {
+                if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                    root.shift(self.mouse-x / self.width * root.duration);
+                }
+            }
+            moved => { if self.pressed { root.shift(self.mouse-x / self.width * root.duration); } }
+        }
+    }
+    Text {
+        y: root.line-y - 33px; height: 26px; color: white; font-size: 14px; font-weight: 600;
+        text: VideoTime.timestamp(root.at); horizontal-alignment: center;
+    }
+    for cue[i] in root.chapters: Text {
+        visible: root.fraction >= cue.fraction && (i + 1 == root.chapters.length || root.fraction < root.chapters[i+1].fraction);
+        y: root.line-y - 56px; width: root.width - 200px; height: 22px;
+        horizontal-alignment: center; overflow: elide;
+        text: cue.label; color: #eeeeee; font-size: 14px; font-weight: 550;
+    }
+    PlayerButton {
+        x: 10px; y: root.line-y - 54px;
+        name: "Смотреть отсюда (Пробел)"; icon: @image-url("icons/resume.svg");
+        align-left: true; activate => { root.choose(); }
+    }
+    PlayerButton {
+        x: parent.width - self.width - 10px; y: root.line-y - 54px;
+        name: "Отменить (Esc)"; icon: @image-url("icons/clear.svg");
+        align-right: true; activate => { root.finish(false,0); }
+    }
+}
