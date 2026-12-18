@@ -318,6 +318,27 @@ mod tests {
         click(620., 300.);
         assert!(!ui.get_updates_open());
         check_inline_preview(&ui, advance);
+
+        // The first card of row two moves as the grid grows, up to five columns.
+        let cards: Vec<_> = (1..=6)
+            .map(|id| super::VideoData {
+                key: id.to_string().into(),
+                ..Default::default()
+            })
+            .collect();
+        ui.set_cards(cards.as_slice().into());
+        let selected = Rc::new(std::cell::Cell::new(0));
+        let result = selected.clone();
+        ui.on_play(move |key| result.set(key.parse::<i32>().unwrap()));
+        for (width, first_on_second_row) in
+            [(760., 3), (1024., 4), (1220., 5), (1920., 6), (2560., 6)]
+        {
+            window.set_size(LogicalSize::new(width, 812.));
+            window.take_snapshot().unwrap();
+            click(80., 590.);
+            assert_eq!(selected.take(), first_on_second_row, "window width {width}");
+        }
+        ui.set_cards(Default::default());
         window.set_size(LogicalSize::new(760., 520.));
         for (x, section) in [(380., 1), (520., 2), (240., 0)] {
             click(x, 118.);

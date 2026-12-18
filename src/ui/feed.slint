@@ -205,7 +205,7 @@ export component Feed inherits Rectangle {
     callback enter(string);
     callback play(string);
     public function rewind() { list.content-y = 0px; }
-    private property <int> columns: max(2, floor((self.width + 20px) / 274px));
+    private property <int> columns: clamp(floor((self.width + 20px) / 274px), 2, 5);
     private property <length> tile-width: floor((self.width - (columns - 1) * 20px) / columns / 1px) * 1px;
     private property <int> folder-rows: ceil(folders.length / columns);
     private property <int> video-rows: ceil(cards.length / columns);
