@@ -538,6 +538,76 @@ impl Db {
         tx.commit().map_err(Error::other)
     }
 
+    /// Reserve the whole subtree before the OS call. A failed operation
+    /// drops the transaction, including any changes to empty folders.
+    pub(crate) fn relocate_folder(
+        &self,
+        source: &str,
+        target: Option<&str>,
+        apply: impl FnOnce() -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        use std::io::{Error, ErrorKind};
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(Error::other)?;
+        // Same binary prefix range as child_folders, including the folder itself.
+        macro_rules! subtree {
+            ($sql:literal) => {
+                concat!(
+                    $sql,
+                    " WHERE (rel_dir=?1 OR (rel_dir>(?1||'/') AND rel_dir<(?1||'0')))"
+                )
+            };
+        }
+        if let Some(target) = target {
+            let reserve = |err: rusqlite::Error| {
+                if err.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation) {
+                    Error::from(ErrorKind::AlreadyExists)
+                } else {
+                    Error::other(err)
+                }
+            };
+            tx.execute(
+                concat!(
+                    subtree!(
+                        "UPDATE videos SET rel_path=?2||substr(rel_path,length(?1)+1),
+                    rel_dir=?2||substr(rel_dir,length(?1)+1)"
+                    ),
+                    " AND id NOT IN (SELECT video_id FROM recycled)"
+                ),
+                params![source, target],
+            )
+            .map_err(reserve)?;
+            tx.execute(
+                subtree!("UPDATE created_folders SET rel_dir=?2||substr(rel_dir,length(?1)+1)"),
+                params![source, target],
+            )
+            .map_err(reserve)?;
+        } else {
+            tx.execute(
+                subtree!("INSERT OR IGNORE INTO recycled(video_id) SELECT id FROM videos"),
+                params![source],
+            )
+            .map_err(Error::other)?;
+            tx.execute(subtree!("UPDATE videos SET listed=0"), params![source])
+                .map_err(Error::other)?;
+            tx.execute(subtree!("DELETE FROM created_folders"), params![source])
+                .map_err(Error::other)?;
+        }
+        // Retain an emptied parent and moved folders even without indexed videos.
+        for dir in [source.rsplit_once('/').map(|(dir, _)| dir), target]
+            .into_iter()
+            .flatten()
+        {
+            tx.execute(
+                "INSERT OR IGNORE INTO created_folders(rel_dir) VALUES(?1)",
+                params![dir],
+            )
+            .map_err(Error::other)?;
+        }
+        apply()?;
+        tx.commit().map_err(Error::other)
+    }
+
     /// Check the card snapshot and reserve the destination before touching
     /// disk. The id, watch history, notes and thumbnail belong to the video.
     pub(crate) fn relocate(

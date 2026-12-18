@@ -329,6 +329,7 @@ export component Feed inherits Rectangle {
     changed preview-enabled => { if !self.preview-enabled { self.set-hover(""); } }
     in property <[FolderData]> folders;
     callback enter(string);
+    callback folder-more(string, length, length);
     callback play(string);
     public function rewind() { list.content-y = 0px; }
     private property <int> columns: clamp(floor((self.width + 20px) / 274px), 2, 5);
@@ -351,6 +352,7 @@ export component Feed inherits Rectangle {
                     width: root.tile-width; height: 76px;
                     folder: root.folders[i * root.columns + j];
                     enter => { root.enter(self.folder.name); }
+                    more(x, y) => { root.folder-more(self.folder.name, x, y); }
                 }
             }
             if i >= root.folder-rows: Rectangle {

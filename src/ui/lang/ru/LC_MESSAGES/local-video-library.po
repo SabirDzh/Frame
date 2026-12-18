@@ -120,6 +120,9 @@ msgstr "Не удалось начать загрузку."
 msgid "Couldn’t write the update to the Frame folder."
 msgstr "Не удалось записать обновление в папку Frame."
 
+msgid "All subfolders and files will move to the system trash, including files not shown in Frame."
+msgstr "В корзину попадут все вложенные папки и файлы, в том числе те, которые не видны в Frame."
+
 msgid "Create"
 msgstr "Создать"
 
@@ -183,6 +186,9 @@ msgstr "Заполнить окно с обрезкой"
 msgid "Fit video"
 msgstr "Показать видео целиком"
 
+msgid "Folder menu for «"
+msgstr "Меню папки «"
+
 msgid "Folder name"
 msgstr "Название папки"
 
@@ -242,6 +248,12 @@ msgstr "Развернуть"
 
 msgid "Minimize"
 msgstr "Свернуть"
+
+msgid "Move folder"
+msgstr "Переместить папку"
+
+msgid "Move folder to trash?"
+msgstr "Переместить папку в корзину?"
 
 msgid "Move here"
 msgstr "Переместить сюда"
@@ -387,6 +399,9 @@ msgstr "Релиз изменился. Проверьте обновления �
 msgid "Rename"
 msgstr "Переименовать"
 
+msgid "Rename folder"
+msgstr "Переименовать папку"
+
 msgid "Rename video"
 msgstr "Переименовать видео"
 
@@ -509,6 +524,15 @@ msgstr "Включить звук"
 
 msgid "Unmute (M)"
 msgstr "Включить звук (M)"
+
+msgid "Select a different writable folder."
+msgstr "Выберите другую папку с доступом на запись."
+
+msgid "This applies to the folder and everything inside it."
+msgstr "Действие затронет папку и всё её содержимое."
+
+msgid "This location is read-only. Choose a writable folder."
+msgstr "Здесь нельзя создавать папки. Выберите папку с доступом на запись."
 
 msgid "Up next in this folder"
 msgstr "Далее в папке"

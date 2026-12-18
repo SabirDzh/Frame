@@ -706,7 +706,27 @@ mod tests {
         let weak = ui.as_weak();
         ui.on_manage(move |op, token, path, value| {
             let w = weak.unwrap();
-            if op != Create {
+            if op == Prepare {
+                if w.get_file_dialog() == Create {
+                    w.set_selectable_destination(false);
+                    w.set_destination("".into());
+                    w.set_destinations(["Кино".into()].as_slice().into());
+                    w.invoke_folders_ready();
+                } else {
+                    assert_eq!(path, "Архив");
+                    w.set_selectable_destination(false);
+                    w.set_destination("".into());
+                    w.set_destinations(["Кино".into()].as_slice().into());
+                    w.invoke_folder_ready("100:200".into());
+                }
+                return;
+            }
+            if op == Create {
+                assert_eq!(path, "Кино");
+            } else if matches!(w.get_file_dialog(), RenameFolder | MoveFolder | TrashFolder) {
+                assert_eq!(path, "Архив");
+                assert_eq!(token, "100:200");
+            } else if w.get_file_dialog() != Create {
                 assert_eq!(token, "42:144:1");
                 assert_eq!(path, "Папка/Тест.mp4");
             }
@@ -764,8 +784,55 @@ mod tests {
         window.take_snapshot().unwrap();
         assert_eq!(ui.get_file_dialog(), Create);
         type_key("Я");
-        click(720., 491.);
+        click(720., 615.); // A read-only parent is not a valid destination.
+        assert_eq!(ui.get_file_dialog(), Create);
+        click(540., 335.);
+        advance(20);
+        click(720., 615.);
         assert_eq!(commands.borrow().last(), Some(&(Create, "Я".to_owned())));
+        ui.set_folders(
+            [super::FolderData {
+                name: "Архив".into(),
+                count: 1,
+            }]
+            .as_slice()
+            .into(),
+        );
+        let folder_menu = |y| {
+            advance(20);
+            window.take_snapshot().unwrap();
+            click(282., 244.);
+            advance(20);
+            click(210., y);
+            advance(20);
+            window.take_snapshot().unwrap();
+        };
+        folder_menu(290.);
+        assert_eq!(ui.get_file_dialog(), RenameFolder);
+        type_key("Б");
+        click(720., 491.);
+        assert_eq!(
+            commands.borrow().last(),
+            Some(&(RenameFolder, "Б".to_owned()))
+        );
+        folder_menu(331.);
+        assert_eq!(ui.get_file_dialog(), MoveFolder);
+        click(540., 329.);
+        advance(20);
+        click(722., 594.);
+        assert_eq!(
+            commands.borrow().last(),
+            Some(&(MoveFolder, "Кино".to_owned()))
+        );
+        folder_menu(380.);
+        assert_eq!(ui.get_file_dialog(), TrashFolder);
+        click(475., 491.);
+        assert_eq!(ui.get_file_dialog(), Idle);
+        assert_eq!(commands.borrow().last().unwrap().0, MoveFolder);
+        folder_menu(380.);
+        click(720., 491.);
+        assert_eq!(commands.borrow().last().unwrap().0, TrashFolder);
+        ui.set_folders(Default::default());
         ui.set_section(0);
         ui.set_preview_autoplay(true);
         ui.set_cards(Default::default());

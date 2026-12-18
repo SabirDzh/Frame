@@ -103,6 +103,88 @@ impl<'a> LibraryFiles<'a> {
         directory(&self.root, dir, Some(self.exclude))
     }
 
+    pub fn writable(&self, dir: &str) -> bool {
+        self.folder(dir).is_ok_and(|path| native::writable(&path))
+    }
+
+    pub fn creation_parent(&self, dir: &str) -> String {
+        // The macOS startup volume has a read-only root. Suggest a visible
+        // location in the user's library, never silently redirect a write.
+        #[cfg(target_os = "macos")]
+        if dir.is_empty()
+            && self.root == Path::new("/")
+            && let Some(home) = std::env::home_dir()
+        {
+            for path in [home.join("Movies"), home] {
+                if let Ok(rel) = path.strip_prefix(&self.root)
+                    && let Some(rel) = rel.to_str()
+                    && self.writable(rel)
+                {
+                    return rel.to_owned();
+                }
+            }
+        }
+        dir.to_owned()
+    }
+
+    fn managed_folder(&self, dir: &str) -> Result<(PathBuf, String)> {
+        let path = self.folder(dir)?;
+        if dir.is_empty()
+            || path == self.root
+            || self.exclude.starts_with(&path)
+            || std::env::current_exe()?.canonicalize()?.starts_with(&path)
+        {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+        if let Some(home) = std::env::home_dir().and_then(|p| p.canonicalize().ok())
+            && (home.starts_with(&path)
+                || (path.parent() == Some(&home)
+                    && [
+                        "Desktop",
+                        "Documents",
+                        "Movies",
+                        "Videos",
+                        "Music",
+                        "Pictures",
+                        "Downloads",
+                        "Library",
+                        "AppData",
+                    ]
+                    .iter()
+                    .any(|name| {
+                        path.file_name()
+                            .is_some_and(|p| p.eq_ignore_ascii_case(name))
+                    })))
+        {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+        #[cfg(target_os = "macos")]
+        if matches!(
+            path.to_str(),
+            Some("/Applications" | "/Library" | "/Users" | "/private" | "/usr")
+        ) {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+        let meta = path.symlink_metadata()?;
+        if !meta.is_dir() || volume::is_link(&meta) {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+        let (device, index) = super::dir_id(&path, &meta)?;
+        Ok((path, format!("{device}:{index}")))
+    }
+
+    pub fn folder_token(&self, dir: &str) -> Result<String> {
+        self.managed_folder(dir).map(|(_, token)| token)
+    }
+
+    fn checked_folder(&self, dir: &str, token: &str) -> Result<PathBuf> {
+        let (path, current) = self.managed_folder(dir)?;
+        if current != token {
+            return Err(ErrorKind::NotFound.into());
+        }
+        Ok(path)
+    }
+
     pub fn children(&self, dir: &str) -> Result<Vec<String>> {
         let path = self.folder(dir)?;
         let mut names = Vec::new();
@@ -142,6 +224,69 @@ impl<'a> LibraryFiles<'a> {
                 return Err(ErrorKind::NotFound.into());
             }
             fs::create_dir(path)
+        })
+    }
+
+    pub fn rename_folder(&self, dir: &str, token: &str, name: &str) -> Result<()> {
+        if !valid_name(name) {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        self.move_folder_to(
+            dir,
+            token,
+            dir.rsplit_once('/').map_or("", |(p, _)| p),
+            name,
+        )
+    }
+
+    pub fn move_folder(&self, dir: &str, token: &str, parent: &str) -> Result<()> {
+        self.move_folder_to(
+            dir,
+            token,
+            parent,
+            dir.rsplit('/').next().ok_or(ErrorKind::InvalidInput)?,
+        )
+    }
+
+    fn move_folder_to(&self, dir: &str, token: &str, parent: &str, name: &str) -> Result<()> {
+        let source = self.checked_folder(dir, token)?;
+        let dest = self.folder(parent)?.join(name);
+        if dest.starts_with(&source)
+            || dest.starts_with(self.exclude)
+            || exclusions::skip_dir(&dest)
+        {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        if dest.try_exists()? {
+            return Err(ErrorKind::AlreadyExists.into());
+        }
+        self.db.relocate_folder(dir, Some(&join(parent, name)), || {
+            if self.folder(parent)?.join(name) != dest || self.checked_folder(dir, token)? != source
+            {
+                return Err(ErrorKind::NotFound.into());
+            }
+            native::rename_exclusive(&source, &dest)
+        })
+    }
+
+    pub fn recycle_folder(&self, dir: &str, token: &str) -> Result<()> {
+        self.recycle_folder_with(dir, token, native::recycle)
+    }
+
+    fn recycle_folder_with(
+        &self,
+        dir: &str,
+        token: &str,
+        trash: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<()> {
+        self.checked_folder(dir, token)?;
+        self.db.relocate_folder(dir, None, || {
+            let folder = self.checked_folder(dir, token)?;
+            trash(&folder)?;
+            if folder.try_exists()? {
+                return Err(io::Error::other("Folder was not recycled"));
+            }
+            Ok(())
         })
     }
 
@@ -236,6 +381,180 @@ mod tests {
     use super::*;
     use crate::common;
     use crate::{db::FeedQuery, scanner::scan_directory};
+
+    #[test]
+    fn folder_commands_move_descendants_preserve_history_and_roll_back_on_error() {
+        let tmp = common::Temp::new();
+        let root = tmp.path();
+        let db = Db::open(Path::new(":memory:")).unwrap();
+        let folder = "Кино_%'1";
+        fs::create_dir_all(root.join(folder).join("Внутри")).unwrap();
+        fs::create_dir(root.join("Вторая")).unwrap();
+        fs::create_dir(root.join("Кино_%'10")).unwrap();
+        for dir in [folder, "Кино_%'1/Внутри", "Кино_%'10"] {
+            fs::write(root.join(dir).join("01.mp4"), b"video").unwrap();
+        }
+        fs::write(root.join(folder).join("extra.txt"), b"notes").unwrap();
+        scan_directory(root, &db).unwrap();
+        while let Some(job) = db.next_pending_job().unwrap() {
+            db.finish_job(&job, 8000, &format!("{}.jpg", job.video_id))
+                .unwrap();
+            db.save_position(job.video_id, 3500).unwrap();
+            db.add_note(job.video_id, 3500, "test").unwrap();
+        }
+        let previous = db.query_feed(&FeedQuery::default()).unwrap();
+        let saved = db.library_root().unwrap().unwrap();
+        let excluded = root.join(".cache");
+        let files = LibraryFiles::open(&db, &saved, &excluded).unwrap();
+        files.create(folder, "Пустая").unwrap();
+        let token = files.folder_token(folder).unwrap();
+        assert!(files.rename_folder(folder, &token, "../escape").is_err());
+        assert!(files.rename_folder(folder, &token, "Вторая").is_err());
+        assert!(files.move_folder(folder, &token, folder).is_err());
+        assert!(
+            files
+                .move_folder(folder, &token, "Кино_%'1/Внутри")
+                .is_err()
+        );
+        files.rename_folder(folder, &token, "Новая").unwrap();
+        let token = files.folder_token("Новая").unwrap();
+        files.move_folder("Новая", &token, "Вторая").unwrap();
+        let new = "Вторая/Новая";
+        assert!(!root.join(folder).exists());
+        assert_eq!(
+            fs::read(root.join(new).join("extra.txt")).unwrap(),
+            b"notes"
+        );
+        assert_eq!(db.child_folders(new, "").unwrap().len(), 2);
+        for card in previous {
+            let updated = db.video_card(card.id).unwrap().unwrap();
+            let expected = card
+                .rel_path
+                .replacen(&format!("{folder}/"), "Вторая/Новая/", 1);
+            assert_eq!(updated.rel_path, expected);
+            assert_eq!(updated.rel_dir, expected.rsplit_once('/').unwrap().0);
+            assert_eq!(updated.position_ms, Some(3500));
+            assert_eq!(db.notes(card.id).unwrap()[0].body, "test");
+            assert_eq!(updated.added_at, card.added_at);
+            assert_eq!(updated.thumb_path, card.thumb_path);
+        }
+        scan_directory(root, &db).unwrap();
+        assert!(db.next_pending_job().unwrap().is_none());
+        let token = files.folder_token(new).unwrap();
+        assert!(
+            files
+                .recycle_folder_with(new, &token, |_| Err(ErrorKind::PermissionDenied.into()))
+                .is_err()
+        );
+        assert!(root.join(new).is_dir());
+        assert_eq!(db.child_folders(new, "").unwrap().len(), 2);
+        assert_eq!(db.count_feed(&FeedQuery::default()).unwrap(), 3);
+        let bin = common::Temp::new();
+        let archived = bin.path().join("bin");
+        files
+            .recycle_folder_with(new, &token, |p| fs::rename(p, &archived))
+            .unwrap();
+        assert!(!root.join(new).exists() && archived.join("Внутри/01.mp4").exists());
+        assert!(db.child_folders("Вторая", "").unwrap().is_empty());
+        assert_eq!(db.count_feed(&FeedQuery::default()).unwrap(), 1);
+        let recent = FeedQuery {
+            continuing: true,
+            ..Default::default()
+        };
+        assert_eq!(db.count_feed(&recent).unwrap(), 1);
+        fs::rename(archived, root.join(new)).unwrap();
+        scan_directory(root, &db).unwrap();
+        assert_eq!(db.count_feed(&recent).unwrap(), 3);
+        assert!(db.next_pending_job().unwrap().is_none());
+    }
+
+    #[test]
+    fn folder_commands_keep_both_histories_if_destination_exists_only_in_catalog() {
+        let tmp = common::Temp::new();
+        let root = tmp.path();
+        let db = Db::open(Path::new(":memory:")).unwrap();
+        for dir in ["one", "two"] {
+            fs::create_dir(root.join(dir)).unwrap();
+            fs::write(root.join(dir).join("test.mov"), dir).unwrap();
+        }
+        scan_directory(root, &db).unwrap();
+        let cards = db.query_feed(&FeedQuery::default()).unwrap();
+        assert_eq!(cards.len(), 2);
+        for card in &cards {
+            db.save_position(card.id, card.id * 1000).unwrap();
+        }
+        fs::rename(root.join("two"), root.join("elsewhere")).unwrap();
+        let exclude = root.join("private");
+        let saved = db.library_root().unwrap().unwrap();
+        let files = LibraryFiles::open(&db, &saved, &exclude).unwrap();
+        assert!(files.writable(""));
+        let token = files.folder_token("one").unwrap();
+        assert_eq!(
+            files
+                .rename_folder("one", &token, "two")
+                .unwrap_err()
+                .kind(),
+            ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(root.join("one/test.mov")).unwrap(), b"one");
+        assert!(!root.join("two").exists());
+        for card in cards {
+            let current = db.video_card(card.id).unwrap().unwrap();
+            assert_eq!(current.rel_path, card.rel_path);
+            assert_eq!(current.position_ms, Some(card.id * 1000));
+        }
+    }
+
+    #[test]
+    fn folder_commands_reject_replacements_protected_locations_and_root() {
+        let tmp = common::Temp::new();
+        let root = tmp.path();
+        let db = Db::open(Path::new(":memory:")).unwrap();
+        let excluded = root.join("Private/Frame");
+        fs::create_dir_all(&excluded).unwrap();
+        scan_directory(root, &db).unwrap();
+        let saved = db.library_root().unwrap().unwrap();
+        let files = LibraryFiles::open(&db, &saved, &excluded).unwrap();
+        assert!(files.folder_token("").is_err());
+        assert!(files.folder_token("Private").is_err());
+        assert!(files.folder_token("../").is_err());
+        files.create("", "Пустая").unwrap();
+        let token = files.folder_token("Пустая").unwrap();
+        fs::rename(root.join("Пустая"), root.join("Исходная")).unwrap();
+        fs::create_dir(root.join("Пустая")).unwrap();
+        assert!(files.rename_folder("Пустая", &token, "Новая").is_err());
+        assert!(
+            files
+                .recycle_folder_with("Пустая", &token, |_| panic!("unexpected deletion"))
+                .is_err()
+        );
+        assert!(root.join("Пустая").is_dir());
+        #[cfg(unix)]
+        {
+            let outside = common::Temp::new();
+            std::os::unix::fs::symlink(outside.path(), root.join("jump")).unwrap();
+            assert!(files.folder_token("jump").is_err());
+            assert!(files.create("jump", "Escape").is_err());
+            assert!(!outside.path().join("Escape").exists());
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn folder_commands_offer_a_visible_destination_on_the_startup_disk() {
+        let db = Db::open(Path::new(":memory:")).unwrap();
+        let saved = volume::save_root(Path::new("/")).unwrap();
+        db.save_library_root(&saved).unwrap();
+        let files =
+            LibraryFiles::open(&db, &saved, Path::new("/Library/Application Support/Frame"))
+                .unwrap();
+        let home = std::env::home_dir().unwrap();
+        let relative = files.creation_parent("");
+        assert!(!relative.is_empty());
+        assert!(files.folder(&relative).unwrap().starts_with(home));
+        assert_eq!(files.creation_parent("Users"), "Users");
+        assert!(!files.writable(""));
+    }
 
     #[cfg(target_os = "macos")]
     #[test]

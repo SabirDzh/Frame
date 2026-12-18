@@ -109,6 +109,7 @@ export component AppWindow inherits Window {
     private property <string> card-path;
     private property <string> card-title;
     private property <string> card-token;
+    private property <bool> folder-menu;
     out property <FileAction> file-dialog: FileAction.idle;
     out property <bool> file-busy;
     private property <bool> managing: file-dialog != FileAction.idle;
@@ -129,7 +130,8 @@ export component AppWindow inherits Window {
     public function file-result(message:string, failed:bool) {
         self.file-busy = false;
         if failed && self.managing { self.file-error = message; return; }
-        if self.file-dialog == FileAction.create && !failed && message != "" && self.search != "" {
+        if self.file-dialog == FileAction.create && !failed && message != "" {
+            self.directory = self.destination;
             self.search = "";
             self.refresh();
         }
@@ -139,11 +141,15 @@ export component AppWindow inherits Window {
         surface.focus();
     }
     public function folders-ready() { self.file-busy = false; self.file-error = ""; }
+    public function folder-ready(token:string) {
+        self.card-token = token;
+        self.folders-ready();
+    }
     function submit-file(op:FileAction, value:string) {
         if self.file-busy { return; }
         self.file-busy = true;
         self.file-error = "";
-        self.manage(op, self.card-token, self.file-target, value);
+        self.manage(op, self.card-token, op == FileAction.create ? self.destination : self.file-target, value);
     }
     function open-action(op:FileAction) {
         surface.focus();
@@ -153,7 +159,10 @@ export component AppWindow inherits Window {
         self.dismiss-card-menu();
         if op == FileAction.copy-path { self.submit-file(op,""); return; }
         self.file-dialog = op;
-        if op == FileAction.move-file { self.submit-file(FileAction.browse, ""); }
+        if op == FileAction.create || self.folder-menu {
+            self.card-token = "";
+            self.submit-file(FileAction.prepare, "");
+        } else if op == FileAction.move-file { self.submit-file(FileAction.browse, ""); }
     }
     changed catalog-token => {
         if self.managing || self.file-busy { self.file-result("",false); }
@@ -500,8 +509,19 @@ export component AppWindow inherits Window {
                 surface.focus();
                 root.card-x = x; root.card-y = y;
                 root.library-message = "";
+                root.folder-menu = false;
                 root.card-title = video.title; root.card-token = video.file-token;
                 root.card-path = video.relative;
+            }
+        }
+        folder-more(name, x, y) => {
+            if root.allow-card-menu {
+                surface.focus();
+                root.card-x = x; root.card-y = y;
+                root.library-message = "";
+                root.folder-menu = true;
+                root.card-title = name; root.card-token = "";
+                root.card-path = root.directory == "" ? name : root.directory + "/" + name;
             }
         }
         hover-duration: root.hover-duration; hover-elapsed: root.hover-elapsed;
@@ -619,6 +639,7 @@ export component AppWindow inherits Window {
             y: clamp(root.card-y + 23px + self.height < parent.height ?
                 root.card-y + 19px : root.card-y - 19px - self.height, 8px, parent.height - self.height - 8px);
             sharing: root.share-busy; playing: root.in-player; offline: root.offline;
+            folder-mode: root.folder-menu;
             choose(op) => {
                 if op == FileAction.share {
                     root.share-card(root.card-path, root.card-x, root.card-y);
@@ -630,6 +651,7 @@ export component AppWindow inherits Window {
     if root.managing: FileDialog {
         action: root.file-dialog; original: root.file-target; title: root.card-title;
         can-move: root.selectable-destination;
+        folder-ready: root.card-token != "";
         location: root.destination; parent-dir: root.destination-parent; folders: root.destinations;
         busy: root.file-busy; error: root.file-error;
         cancel => { if !root.file-busy { root.file-result("",false); } }

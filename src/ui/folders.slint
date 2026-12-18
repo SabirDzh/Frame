@@ -8,12 +8,10 @@ export struct Crumb { name: string, path: string }
 export component FolderTile inherits Rectangle {
     in property <FolderData> folder;
     callback enter();
+    callback more(length, length);
     background: hit.pressed ? Theme.pressed : hit.has-hover ? Theme.hover : Theme.panel;
     border-radius: 15px;
     animate background { duration: Theme.quick; }
-    accessible-role: button;
-    accessible-label: folder.name;
-    accessible-action-default => { root.enter(); }
     Rectangle {
         x: 14px; width: 44px; height: 44px; border-radius: 22px; background: Theme.bg;
         Image {
@@ -22,19 +20,36 @@ export component FolderTile inherits Rectangle {
         }
     }
     Text {
-        x: 70px; width: parent.width - 106px; y: 16px; height: 21px;
+        x: 70px; width: parent.width - 116px; y: 16px; height: 21px;
         text: root.folder.name; font-size: 15px; font-weight: 600;
         color: Theme.fg; overflow: elide;
     }
     Text {
-        x: 70px; width: parent.width - 106px; y: 41px; height: 18px;
+        x: 70px; width: parent.width - 116px; y: 41px; height: 18px;
         text: root.folder.count + (root.folder.count == 1 ? @tr(" video") : @tr(" videos")); font-size: 13px; color: Theme.muted;
     }
-    Image {
-        x: parent.width - 30px; width: 16px; height: 16px;
-        source: @image-url("icons/right.svg"); colorize: Theme.muted;
+    hit := TouchArea {
+        mouse-cursor: pointer; clicked => { root.enter(); }
+        accessible-role: button; accessible-label: root.folder.name;
+        accessible-action-default => { root.enter(); }
     }
-    hit := TouchArea { mouse-cursor: pointer; clicked => { root.enter(); } }
+    dots := TouchArea {
+        x: parent.width - 42px; width: 34px; height: 34px; mouse-cursor: pointer;
+        accessible-role: button; accessible-label: @tr("Folder menu for «") + root.folder.name + "»";
+        function open-menu() {
+            root.more(self.absolute-position.x + self.width / 2, self.absolute-position.y + self.height / 2);
+        }
+        clicked => { self.open-menu(); }
+        accessible-action-default => { self.open-menu(); }
+        Rectangle {
+            border-radius: 17px;
+            background: dots.pressed ? Theme.pressed : dots.has-hover ? Theme.hover : transparent;
+            for dot in 3: Rectangle {
+                y: 8px + dot * 7px; width: 4px; height: 4px;
+                border-radius: 2px; background: Theme.fg;
+            }
+        }
+    }
 }
 
 export component Breadcrumbs inherits Rectangle {

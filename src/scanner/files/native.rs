@@ -2,6 +2,36 @@
 use std::{io, path::Path};
 
 #[cfg(target_os = "macos")]
+pub(super) fn writable(path: &Path) -> bool {
+    use std::{
+        ffi::{CString, c_char},
+        os::unix::ffi::OsStrExt,
+    };
+    unsafe extern "C" {
+        fn access(path: *const c_char, mode: i32) -> i32;
+    }
+    let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: the C string outlives access(2). Test W_OK | X_OK without
+    // writing a probe file. The actual operation still checks OS permissions.
+    unsafe { access(path.as_ptr(), 2 | 1) == 0 }
+}
+
+#[cfg(windows)]
+pub(super) fn writable(path: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ADD_SUBDIRECTORY, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+    std::fs::OpenOptions::new()
+        .access_mode(FILE_ADD_SUBDIRECTORY)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .is_ok()
+}
+
+#[cfg(target_os = "macos")]
 pub(super) fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
     use std::{
         ffi::{CString, c_char},
@@ -57,6 +87,7 @@ pub(super) fn recycle(file: &Path) -> io::Result<()> {
         fn objc_autoreleasePoolPop(pool: Id);
     }
     let path = CString::new(file.as_os_str().as_bytes())?;
+    let directory = i8::from(file.symlink_metadata()?.is_dir());
     // SAFETY: Foundation signatures from NSFileManager.h and NSURL.h. The
     // worker has its own autorelease pool. No object escapes this call.
     let ok = unsafe {
@@ -82,7 +113,7 @@ pub(super) fn recycle(file: &Path) -> io::Result<()> {
                 c"fileURLWithFileSystemRepresentation:isDirectory:relativeToURL:".as_ptr(),
             ),
             path.as_ptr(),
-            0,
+            directory,
             null_mut(),
         );
         let ok = !target.is_null()
