@@ -2,6 +2,8 @@
 //! libvlc_media_player}.h and a small set of version-pinned core functions
 //! for the compressor (see Filters).
 //! Load from the private runtime directory, never PATH or the input directory.
+#[cfg(target_os = "macos")]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     ffi::{CStr, c_char, c_int, c_uint, c_void},
     io,
@@ -146,10 +148,72 @@ bindings! {
 }
 
 pub fn api() -> io::Result<&'static Api> {
+    #[cfg(target_os = "macos")]
+    PLAYBACK_REQUESTED.store(true, Ordering::Relaxed);
+    shared_api()
+}
+
+fn shared_api() -> io::Result<&'static Api> {
     static API: OnceLock<Result<Api, String>> = OnceLock::new();
     API.get_or_init(|| Api::load().map_err(|e| e.to_string()))
         .as_ref()
         .map_err(|s| io::Error::other(s.clone()))
+}
+
+#[cfg(target_os = "macos")]
+static PLAYBACK_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+// VLC's index saves discovery time, but the first dlopen of each module in a
+// fresh bundle still runs on the playback path. Prepare only the private
+// modules used for common local files and vmem, including format probes.
+#[cfg(target_os = "macos")]
+#[rustfmt::skip]
+const PLAYBACK_PLUGINS: &[&str] = &[
+    "avcodec", "mp4", "faad", "swscale", "freetype", "vmem",
+    "console_logger", "memory_keystore", "auhal", "filesystem", "prefetch",
+    "cache_read", "skiptags", "dav1d", "theora", "aom", "g711", "lpcm",
+    "float_mixer", "scaletempo", "samplerate", "i420_nv12", "i420_rgb",
+    #[cfg(target_arch = "x86_64")]
+    "i420_rgb_sse2",
+    "grey_yuv", "yuy2_i422", "yuy2_i420", "i422_yuy2", "i420_yuy2",
+    "i422_i420", "yuvp", "mkv", "opus",
+];
+
+#[cfg(target_os = "macos")]
+fn visit_playback_plugins(dir: &Path, stop: &AtomicBool, mut visit: impl FnMut(&str)) {
+    for &name in PLAYBACK_PLUGINS {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        let file = dir.join(format!("lib{name}_plugin.dylib"));
+        if file.symlink_metadata().is_ok_and(|m| m.is_file()) {
+            visit(name);
+        }
+    }
+}
+
+/// One pass for the first connected library. Never create a player, request
+/// an audio device or read a media file. Playback can proceed at any point.
+#[cfg(target_os = "macos")]
+pub fn prepare_playback() {
+    static START: std::sync::Once = std::sync::Once::new();
+    START.call_once(|| {
+        let _ = std::thread::Builder::new()
+            .name("vlc-prepare".into())
+            .spawn(|| {
+                if PLAYBACK_REQUESTED.load(Ordering::Relaxed)
+                    || !shared_api().is_ok_and(|api| api.cached_plugins)
+                {
+                    return;
+                }
+                let Ok(dir) = runtime_dir() else { return };
+                let plugins = dir.join("vlc/plugins");
+                visit_playback_plugins(&plugins, &PLAYBACK_REQUESTED, |name| {
+                    // Best effort. VLC still selects and opens its own modules.
+                    let _ = loader::prepare_plugin(&plugins, name);
+                });
+            });
+    });
 }
 
 fn runtime_dir() -> io::Result<PathBuf> {
@@ -239,6 +303,53 @@ fn cache_matches(path: &Path, expected: &[u8]) -> bool {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn playback_warmup_skips_links_unknown_plugins_and_yields_to_playback() {
+    use std::{
+        fs,
+        os::unix::fs::symlink,
+        sync::atomic::{AtomicBool, Ordering},
+    };
+    let tmp = crate::common::Temp::new();
+    let dir = tmp.path();
+    let file = |name: &str| dir.join(format!("lib{name}_plugin.dylib"));
+    for name in ["mp4", "avcodec", "swscale", "other"] {
+        fs::write(file(name), []).unwrap();
+    }
+    symlink(file("other"), file("vmem")).unwrap();
+    fs::create_dir(file("faad")).unwrap();
+    let playing = AtomicBool::new(false);
+    let mut names = Vec::new();
+    visit_playback_plugins(dir, &playing, |name| names.push(name.to_owned()));
+    names.sort();
+    assert_eq!(names, ["avcodec", "mp4", "swscale"]);
+    let mut prepared = 0;
+    visit_playback_plugins(dir, &playing, |_| {
+        prepared += 1;
+        playing.store(true, Ordering::Relaxed);
+    });
+    assert_eq!(prepared, 1);
+    visit_playback_plugins(dir, &playing, |_| panic!("playback already started"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn playback_warmup_loads_the_packaged_modules_before_opening_a_file() {
+    if include_bytes!(concat!(env!("OUT_DIR"), "/plugins.dat")).is_empty() {
+        return;
+    }
+    let plugins = runtime_dir().unwrap().join("vlc/plugins");
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let mut count = 0;
+    assert!(shared_api().unwrap().cached_plugins);
+    visit_playback_plugins(&plugins, &stop, |name| {
+        loader::prepare_plugin(&plugins, name).unwrap();
+        count += 1;
+    });
+    assert_eq!(count, PLAYBACK_PLUGINS.len());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn only_the_matching_packaged_index_is_used() {
     let expected = include_bytes!(concat!(env!("OUT_DIR"), "/plugins.dat"));
     if !expected.is_empty() {
@@ -263,6 +374,7 @@ mod loader {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
     unsafe extern "C" {
         fn dlopen(name: *const c_char, flags: c_int) -> Opaque;
+        fn dlclose(lib: Opaque) -> c_int;
         fn dlsym(lib: Opaque, symbol: *const c_char) -> Opaque;
         fn dlerror() -> *const c_char;
     }
@@ -282,6 +394,15 @@ mod loader {
             return Err(error());
         }
         Ok(handle)
+    }
+    pub(super) fn prepare_plugin(dir: &Path, name: &str) -> io::Result<()> {
+        let handle = load(dir, &format!("lib{name}_plugin"))?;
+        // SAFETY: release exactly the reference we just acquired. We retain
+        // no symbols, and any concurrent VLC load owns its own reference.
+        if unsafe { dlclose(handle) } != 0 {
+            return Err(error());
+        }
+        Ok(())
     }
     pub fn symbol(lib: Opaque, name: &CStr) -> io::Result<Opaque> {
         let p = unsafe { dlsym(lib, name.as_ptr()) };

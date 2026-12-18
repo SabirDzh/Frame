@@ -171,6 +171,8 @@ impl Library {
         let label = self.label();
         self.send(move |w| w.set_source_name(label.into()));
         if matches!(self.mount, Some(VolumeStatus::Available(_))) {
+            #[cfg(target_os = "macos")]
+            local_video_library::player::prepare_playback();
             let tx = self.tx.clone();
             let session = self.session;
             let worker = MediaTools::installed()
