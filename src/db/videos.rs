@@ -57,6 +57,8 @@ pub enum Sort {
     #[default]
     Added,
     Title,
+    Shortest,
+    Longest,
 }
 #[derive(Debug, Clone)]
 pub struct FeedQuery {
@@ -118,7 +120,7 @@ fn title_key(folded: &str) -> String {
 
 // Additive migration. Older Frame versions can still write rows, which
 // will have a NULL key until this library is reopened by a newer client.
-pub(super) fn prepare_title_order(conn: &rusqlite::Connection) -> Result<()> {
+pub(super) fn prepare_sorting(conn: &rusqlite::Connection) -> Result<()> {
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     if !tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
@@ -155,6 +157,16 @@ pub(super) fn prepare_title_order(conn: &rusqlite::Connection) -> Result<()> {
     )?;
     tx.execute(
         "CREATE INDEX IF NOT EXISTS idx_natural_dir ON videos(rel_dir,title_key,id) WHERE listed=1",
+        params![],
+    )?;
+    // Both directions use the same index. Zero means the decoder could
+    // not determine a duration, so group it with pending/failed videos.
+    tx.execute(
+        "CREATE INDEX IF NOT EXISTS idx_listed_duration ON videos(NULLIF(duration_ms,0),id) WHERE listed=1",
+        params![],
+    )?;
+    tx.execute(
+        "CREATE INDEX IF NOT EXISTS idx_listed_dir_duration ON videos(rel_dir,NULLIF(duration_ms,0),id) WHERE listed=1",
         params![],
     )?;
     tx.commit()?;
@@ -291,23 +303,35 @@ impl Db {
                 )
             };
         }
-        let mut stmt = self.conn.prepare_cached(
-            match (filter.continuing, filter.rel_dir.is_some(), filter.sort) {
-                (true, _, Sort::Added) => feed!(history, history, "p.updated_at DESC,v.id DESC"),
-                (true, _, Sort::Title) => feed!(history, history, "v.title_key,v.id"),
-                (_, true, Sort::Added) => feed!(feed, folder, "v.added_at DESC,v.id DESC"),
-                (_, true, Sort::Title) => feed!(feed, folder, "v.title_key,v.id"),
-                // A sparse search can use the title index, then order just
-                // the matching videos by date. Broad searches page by date.
-                (false, false, Sort::Added)
-                    if !filter.search.is_empty() && total < filter.limit.min(100) =>
-                {
-                    feed!(feed, sparse, "v.added_at DESC,v.id DESC")
+        macro_rules! ordered {
+            ($source:ident, $scope:ident, $date:literal) => {
+                match filter.sort {
+                    Sort::Added => feed!($source, $scope, $date),
+                    Sort::Title => feed!($source, $scope, "v.title_key,v.id"),
+                    Sort::Shortest => feed!(
+                        $source,
+                        $scope,
+                        "NULLIF(v.duration_ms,0) ASC NULLS LAST,v.id"
+                    ),
+                    Sort::Longest => feed!(
+                        $source,
+                        $scope,
+                        "NULLIF(v.duration_ms,0) DESC NULLS LAST,v.id DESC"
+                    ),
                 }
-                (_, _, Sort::Added) => feed!(feed, feed, "v.added_at DESC,v.id DESC"),
-                (_, _, Sort::Title) => feed!(feed, feed, "v.title_key,v.id"),
-            },
-        )?;
+            };
+        }
+        let sql = if filter.continuing {
+            ordered!(history, history, "p.updated_at DESC,v.id DESC")
+        } else if filter.rel_dir.is_some() {
+            ordered!(feed, folder, "v.added_at DESC,v.id DESC")
+        } else if !filter.search.is_empty() && total < filter.limit.min(100) {
+            // Sort just the matches for sparse searches.
+            ordered!(feed, sparse, "v.added_at DESC,v.id DESC")
+        } else {
+            ordered!(feed, feed, "v.added_at DESC,v.id DESC")
+        };
+        let mut stmt = self.conn.prepare_cached(sql)?;
         let rows = stmt.query_map(
             params![
                 filter.rel_dir,
@@ -318,6 +342,26 @@ impl Db {
             read_card,
         )?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// A duration can move a row across page boundaries. Read the cached
+    /// pages under one snapshot even if another thumbnail finishes meanwhile.
+    pub fn reordered_pages(
+        &self,
+        filter: &FeedQuery,
+        total: u32,
+        starts: &[usize],
+    ) -> Result<Vec<(usize, Vec<VideoCard>)>> {
+        let tx = self.conn.unchecked_transaction()?;
+        let mut query = filter.clone();
+        let mut pages = Vec::with_capacity(starts.len());
+        for &start in starts {
+            query.offset =
+                u32::try_from(start).map_err(|_| DbError::Invalid("Invalid page offset"))?;
+            pages.push((start, self.query_feed_page(&query, total)?));
+        }
+        tx.commit()?;
+        Ok(pages)
     }
 
     pub fn count_feed(&self, filter: &FeedQuery) -> Result<u32> {

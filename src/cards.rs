@@ -2,10 +2,12 @@ mod palette;
 
 use super::{AppWindow, Request, VideoData};
 use local_video_library::db::VideoCard;
-use slint::{Image, Model, ModelNotify, ModelTracker, Rgb8Pixel, SharedPixelBuffer};
+use slint::{
+    ComponentHandle, Image, Model, ModelNotify, ModelTracker, Rgb8Pixel, SharedPixelBuffer,
+};
 use std::{
     cell::{Cell, RefCell},
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::mpsc::Sender,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -142,6 +144,7 @@ pub struct Cards {
     clock: Cell<u64>,
     pages: RefCell<VecDeque<Page>>,
     pending: RefCell<HashSet<usize>>,
+    reorder_scheduled: Cell<bool>,
 }
 
 impl Cards {
@@ -155,6 +158,7 @@ impl Cards {
             clock: Cell::new(0),
             pages: RefCell::default(),
             pending: RefCell::default(),
+            reorder_scheduled: Cell::new(false),
         }
     }
 
@@ -188,7 +192,70 @@ impl Cards {
         self.len.set(count as usize);
         self.pages.borrow_mut().clear();
         self.pending.borrow_mut().clear();
+        self.reorder_scheduled.set(false);
         self.notify.reset();
+    }
+
+    // A thumbnail outside the visible rows can also change the first page.
+    // Batch bursts of completions. No timer runs while the indexer is idle.
+    pub fn schedule_reorder(window: &AppWindow, view: u64) {
+        Self::with(window, |cards| {
+            if cards.view.get() != view || cards.reorder_scheduled.replace(true) {
+                return;
+            }
+            let weak = window.as_weak();
+            slint::Timer::single_shot(std::time::Duration::from_millis(500), move || {
+                let Some(w) = weak.upgrade() else { return };
+                Self::with(&w, |cards| {
+                    if cards.view.get() == view {
+                        cards.reorder_scheduled.set(false);
+                        let mut starts: Vec<_> =
+                            cards.pages.borrow().iter().map(|p| p.start).collect();
+                        starts.extend(cards.pending.borrow().iter().copied());
+                        let _ = cards.tx.send(Request::Reorder(view, starts));
+                    }
+                });
+            });
+        });
+    }
+
+    pub fn reorder(&self, view: u64, rows: Vec<(usize, Vec<VideoCard>)>, root: &str) {
+        if self.view.get() != view {
+            return;
+        }
+        let mut pages = self.pages.borrow_mut();
+        let mut old = HashMap::new();
+        for page in pages.iter_mut() {
+            if rows.iter().any(|(start, _)| *start == page.start) {
+                for (i, tile) in page.tiles.drain(..).enumerate() {
+                    old.insert(tile.id, (page.start + i, tile));
+                }
+            }
+        }
+        let mut changed = Vec::new();
+        for (start, records) in rows {
+            let Some(page) = pages.iter_mut().find(|p| p.start == start) else {
+                continue;
+            };
+            for (i, card) in records.into_iter().enumerate() {
+                if let Some((index, tile)) = old.remove(&card.id)
+                    && tile.image_name == card.thumb_path
+                    && tile.data.failed == (card.status == "failed")
+                {
+                    if index != start + i {
+                        changed.push(start + i);
+                    }
+                    page.tiles.push(tile);
+                } else {
+                    page.tiles.push(Tile::new(card, root, None));
+                    changed.push(start + i);
+                }
+            }
+        }
+        drop(pages);
+        for index in changed {
+            self.notify.row_changed(index);
+        }
     }
 
     // Sample the clock once per requested page, never from a playback timer.
@@ -367,6 +434,58 @@ impl Model for Cards {
 mod tests {
     use super::*;
     use std::sync::mpsc::channel;
+
+    #[test]
+    fn duration_sort_reorders_cached_pages_without_reloading_images() {
+        use local_video_library::db::{Db, FeedQuery, Sort};
+        let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+        let query = FeedQuery {
+            sort: Sort::Shortest,
+            ..Default::default()
+        };
+        for i in 0..=PAGE {
+            db.upsert_scanned_file(&format!("clip{i}.mp4"), 7, 9)
+                .unwrap();
+            if i < PAGE {
+                let job = db.next_pending_job().unwrap().unwrap();
+                db.finish_job(&job, 5000, &format!("{}.jpg", job.video_id))
+                    .unwrap();
+            }
+        }
+        let (tx, rx) = channel();
+        let cards = Cards::new(tx);
+        cards.reset(3, PAGE as u32 + 1);
+        for start in [0, PAGE] {
+            cards.row_data(start);
+            assert!(matches!(rx.try_recv(),Ok(Request::Page(3,n)) if n == start));
+            let rows = db
+                .query_feed(&FeedQuery {
+                    offset: start as u32,
+                    ..query.clone()
+                })
+                .unwrap();
+            cards.insert(3, start, rows, "");
+        }
+        let end = cards.row_data(PAGE - 1).unwrap();
+        assert!(matches!(rx.try_recv(), Ok(Request::Preview(3, _, _))));
+        cards.preview(3, end.key.parse().unwrap(), Some(Pixels::new(1, 1)));
+        let job = db.next_pending_job().unwrap().unwrap();
+        db.finish_job(&job, 1000, "101.jpg").unwrap();
+        let pages = db
+            .reordered_pages(&query, PAGE as u32 + 1, &[0, PAGE])
+            .unwrap();
+        cards.reorder(3, pages, "");
+        assert_eq!(cards.row_data(0).unwrap().title, "clip100");
+        assert!(matches!(rx.try_recv(), Ok(Request::Preview(3, 101, _))));
+        assert_eq!(cards.row_data(PAGE).unwrap().key, end.key);
+        assert!(cards.row_data(PAGE).unwrap().ready);
+        assert!(rx.try_recv().is_err());
+        cards.reset(4, 1);
+        let stale = db.reordered_pages(&query, PAGE as u32 + 1, &[0]).unwrap();
+        cards.reorder(3, stale, "");
+        assert!(cards.row_data(0).unwrap().key.is_empty());
+        assert!(matches!(rx.try_recv(), Ok(Request::Page(4, 0))));
+    }
 
     #[test]
     fn following_cards_use_local_metadata_and_select_only_loaded_videos() {

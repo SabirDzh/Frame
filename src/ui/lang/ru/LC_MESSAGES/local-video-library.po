@@ -162,8 +162,17 @@ msgstr "Изменить  ·  "
 msgid "End of video"
 msgstr "До конца видео"
 
-msgid "Exit full screen (F)"
-msgstr "Выйти из полноэкранного режима (F)"
+msgid "Duration"
+msgstr "Длительность"
+
+msgid "Exit full screen and close video"
+msgstr "Выйти из полного экрана и закрыть видео"
+
+msgid "Longest first"
+msgstr "Сначала длинные"
+
+msgid "Shortest first"
+msgstr "Сначала короткие"
 
 msgid "Feed"
 msgstr "Лента"

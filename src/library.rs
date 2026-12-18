@@ -3,7 +3,7 @@ use super::{AppWindow, Crumb, FolderData, Request, cards::Cards, picker::PickerS
 use local_video_library::locale::tr;
 use local_video_library::{
     config::AppPaths,
-    db::{Db, DisplaySettings, FeedQuery, PreviewSettings, QueueCounts, SavedLibraryRoot},
+    db::{Db, DisplaySettings, FeedQuery, PreviewSettings, QueueCounts, SavedLibraryRoot, Sort},
     scanner::{
         media_tools::MediaTools,
         worker::{IndexEvent, IndexerController, Phase},
@@ -431,6 +431,19 @@ impl Library {
                 )?;
                 self.send(move |w| Cards::with(&w, |m| m.insert(view, start, rows, &label)));
             }
+            Request::Reorder(view, starts) if view == self.view => {
+                // A newly known duration can turn a recent item into a
+                // completed video, which also changes the size of the list.
+                if self.query.continuing && self.db.count_feed(&self.query)? != self.view_count {
+                    self.load_view(false)?;
+                } else {
+                    let label = self.label();
+                    let pages = self
+                        .db
+                        .reordered_pages(&self.query, self.view_count, &starts)?;
+                    self.send(move |w| Cards::with(&w, |m| m.reorder(view, pages, &label)));
+                }
+            }
             Request::Prioritize(view, id) if view == self.view => {
                 if let Some(worker) = &self.worker {
                     worker.prioritize(id);
@@ -471,7 +484,12 @@ impl Library {
                         }
                     }
                     IndexEvent::Card(id) if self.preparation == Preparation::Ready => {
-                        self.send(move |w| Cards::with(&w, |m| m.refresh(id)));
+                        if matches!(self.query.sort, Sort::Shortest | Sort::Longest) {
+                            let view = self.view;
+                            self.send(move |w| Cards::schedule_reorder(&w, view));
+                        } else {
+                            self.send(move |w| Cards::with(&w, |m| m.refresh(id)));
+                        }
                     }
                     IndexEvent::Card(_) | IndexEvent::State => {}
                 }

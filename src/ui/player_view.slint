@@ -414,9 +414,9 @@ export component PlayerView inherits Rectangle {
                     }
                     PlayerButton {
                         x: buttons.width - 48px; align-right: true;
-                        name: root.full ? @tr("Exit full screen (F)") : @tr("Full screen (F)");
+                        name: root.full ? @tr("Exit full screen and close video") : @tr("Full screen (F)");
                         icon: root.full ? @image-url("icons/shrink.svg") : @image-url("icons/expand.svg");
-                        activate => { root.do(PlayerAction.fullscreen,0); }
+                        activate => { root.do(root.full ? PlayerAction.back : PlayerAction.fullscreen,0); }
                     }
                 }
             }

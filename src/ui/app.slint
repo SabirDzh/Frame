@@ -18,6 +18,7 @@ export { VideoData, CardPalette, FolderData, Crumb, PreviewTracks, PreviewContro
 
 // Only a transition requested by the player may be undone by the player.
 enum VideoDisplay { inherit-window, embedded, owns-screen }
+export enum SortOrder { date, title, shortest, longest }
 
 export component AppWindow inherits Window {
     title: "Frame";
@@ -69,14 +70,19 @@ export component AppWindow inherits Window {
     in-out property <bool> choosing;
     in-out property <bool> browsing;
     in-out property <int> section;
-    in-out property <bool> by-name;
+    private property <SortOrder> library-order;
     in-out property <string> search <=> input.text;
     in-out property <string> directory;
     private property <bool> has-source: source-name != "";
     private property <bool> sorting;
-    private property <bool> recent-by-name;
-    private property <bool> title-order: section == 2 ? recent-by-name : by-name;
-    private property <string> date-label: section == 2 ? @tr("Date watched") : @tr("Date added");
+    private property <SortOrder> recent-order;
+    out property <SortOrder> sort-order: section == 2 ? recent-order : library-order;
+    pure function order-label(item: SortOrder) -> string {
+        return item == SortOrder.shortest ? @tr("Shortest first") :
+            item == SortOrder.longest ? @tr("Longest first") :
+            item == SortOrder.title ? @tr("Title") :
+            self.section == 2 ? @tr("Date watched") : @tr("Date added");
+    }
     private property <length> sort-width: 214px;
     private property <length> header-y: header-offset + 21px;
     private property <length> center-width: min(488px, body-width - 316px);
@@ -89,7 +95,7 @@ export component AppWindow inherits Window {
     changed loading => { if root.loading && !root.watching { root.sorting = false; root.preview-settings-open = false; if !root.installing { root.updates-open = false; } surface.focus(); } }
     private property <length> margin: self.width >= 1000px ? 34px : 24px;
     private property <length> body-width: self.width - 2*margin;
-    callback query(int, string, string, bool);
+    callback query(int, string, string, SortOrder);
     callback browse(int);
     callback toggle-pause();
     callback check-volume();
@@ -264,7 +270,7 @@ export component AppWindow inherits Window {
     function refresh() {
         search-delay.stop();
         self.dismiss-card-menu();
-        self.query(self.section, self.directory, self.search, self.title-order);
+        self.query(self.section, self.directory, self.search, self.sort-order);
     }
     function open-picker() {
         surface.focus();
@@ -286,8 +292,8 @@ export component AppWindow inherits Window {
         search-delay.stop();
         self.choosing = false;
         self.search = "";
-        self.by-name = false;
-        self.recent-by-name = false;
+        self.library-order = SortOrder.date;
+        self.recent-order = SortOrder.date;
         self.section = 0;
         self.directory = "";
         surface.focus();
@@ -444,7 +450,7 @@ export component AppWindow inherits Window {
         order := Text {
             x: 43px; width: parent.width - 74px; overflow: elide;
             font-size: 14px; font-weight: 500; color: Theme.fg;
-            text: root.title-order ? @tr("Title") : root.date-label;
+            text: root.order-label(root.sort-order);
         }
         Image {
             x: parent.width - 30px; width: 16px; height: 16px;
@@ -638,21 +644,30 @@ export component AppWindow inherits Window {
     if root.sorting && root.ready && !root.warning: Rectangle {
         TouchArea { clicked => { root.sorting = false; } }
         Rectangle {
-            x: parent.width - root.margin - self.width; y: root.status-y + 44px; width: root.sort-width; height: 101px;
+            x: parent.width - root.margin - self.width; y: root.status-y + 44px; width: root.sort-width; height: 226px;
             background: Theme.popup; border-radius: 14px; border-width: 1px; border-color: Theme.line;
-            for label[i] in [root.date-label,@tr("Title")]: Rectangle {
-                x: 6px; y: 6px + i * 45px; width: parent.width - 12px; height: 44px;
+            TouchArea {}
+            Rectangle { x: 14px; y: 99px; height: 1px; width: parent.width - 28px; background: Theme.line; }
+            Text {
+                x: 17px; y: 105px; height: 24px; text: @tr("Duration");
+                color: Theme.muted; font-size: 12px; font-weight: 600; vertical-alignment: center;
+            }
+            for item[i] in [SortOrder.date, SortOrder.title, SortOrder.shortest, SortOrder.longest]: Rectangle {
+                x: 6px; y: 6px + i * 45px + (i >= 2 ? 35px : 0px); width: parent.width - 12px; height: 44px;
                 border-radius: 9px; background: option-hit.has-hover ? Theme.hover : transparent;
-                Text { x: 11px; text: label; color: Theme.fg; font-size: 14px; }
-                if root.title-order == (i == 1): Image {
+                Text { x: 11px; text: root.order-label(item); color: Theme.fg; font-size: 14px; }
+                if root.sort-order == item: Image {
                     x: parent.width - 29px; width: 18px; height: 18px;
                     colorize: Theme.fg; source: @image-url("icons/check.svg");
                 }
                 option-hit := TouchArea {
                     mouse-cursor: pointer;
-                    clicked => {
-                        if root.section == 2 { root.recent-by-name = i == 1; }
-                        else { root.by-name = i == 1; }
+                    accessible-role: button; accessible-label: root.order-label(item);
+                    accessible-action-default => { self.choose(); }
+                    clicked => { self.choose(); }
+                    function choose() {
+                        if root.section == 2 { root.recent-order = item; }
+                        else { root.library-order = item; }
                         root.sorting = false;
                         root.refresh();
                     }

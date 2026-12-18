@@ -46,6 +46,7 @@ enum Request {
     Backdrop(bool),
     Filter(FeedQuery),
     Page(u64, usize),
+    Reorder(u64, Vec<usize>),
     Preview(u64, i64, String),
     Prioritize(u64, i64),
     Refresh(u64, i64),
@@ -172,12 +173,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = backdrop.send(Request::Backdrop(needed));
     });
     let queries = tx.clone();
-    window.on_query(move |tab, dir, search, title| {
+    window.on_query(move |tab, dir, search, order| {
         let _ = queries.send(Request::Filter(FeedQuery {
             search: search.to_string(),
             rel_dir: (tab == 1).then(|| dir.to_string()),
             continuing: tab == 2,
-            sort: if title { Sort::Title } else { Sort::Added },
+            sort: match order {
+                SortOrder::Date => Sort::Added,
+                SortOrder::Title => Sort::Title,
+                SortOrder::Shortest => Sort::Shortest,
+                SortOrder::Longest => Sort::Longest,
+            },
             ..Default::default()
         }));
     });
@@ -304,7 +310,12 @@ mod tests {
 
         let searches = Rc::new(std::cell::RefCell::new(Vec::new()));
         let events = searches.clone();
-        ui.on_query(move |tab, _, search, _| events.borrow_mut().push((tab, search.to_string())));
+        let last_order = Rc::new(std::cell::Cell::new(super::SortOrder::Date));
+        let order_changed = last_order.clone();
+        ui.on_query(move |tab, _, search, order| {
+            order_changed.set(order);
+            events.borrow_mut().push((tab, search.to_string()));
+        });
         click(600., 58.);
         for key in ["f", "i", "l", "m"] {
             let text = key.into();
@@ -337,7 +348,23 @@ mod tests {
         }
         click(1080., 172.);
         click(1050., 270.);
-        assert!(ui.get_by_name());
+        use super::SortOrder;
+        assert_eq!(last_order.get(), SortOrder::Title);
+        click(1080., 172.);
+        click(1050., 350.);
+        assert_eq!(last_order.get(), SortOrder::Shortest);
+        click(610., 118.);
+        assert_eq!(last_order.get(), SortOrder::Shortest);
+        click(770., 118.);
+        assert_eq!(last_order.get(), SortOrder::Date);
+        click(1080., 172.);
+        click(1050., 395.);
+        assert_eq!(last_order.get(), SortOrder::Longest);
+        click(450., 118.);
+        assert_eq!(last_order.get(), SortOrder::Shortest);
+        click(1080., 172.);
+        click(1050., 225.);
+        assert_eq!(last_order.get(), SortOrder::Date);
         click(1165., 58.);
         assert!(ui.get_choosing());
         ui.set_choosing(false);
@@ -1231,6 +1258,32 @@ mod tests {
         // The library was already in a fullscreen Space. Neither Escape,
         // the player button, another video, nor PiP may take it out.
         let win = ui.window();
+        win.set_size(LogicalSize::new(800., 600.));
+        let screen_button = || {
+            win.take_snapshot().unwrap();
+            let position = LogicalPosition::new(760., 572.);
+            let button = PointerEventButton::Left;
+            win.dispatch_event(WindowEvent::PointerMoved { position });
+            win.dispatch_event(WindowEvent::PointerPressed { position, button });
+            win.dispatch_event(WindowEvent::PointerReleased { position, button });
+        };
+        // The bottom-right exit button must use the same save/close path as Back.
+        // Recreate the hide-player callback that the library posts after saving.
+        for inherited in [false, true] {
+            win.set_fullscreen(inherited);
+            ui.invoke_show_player();
+            if !inherited {
+                screen_button();
+                assert!(rx.try_recv().is_err());
+            }
+            assert!(ui.get_video_fullscreen());
+            screen_button();
+            assert!(matches!(rx.try_recv(), Ok(Request::Control(A::Back, _))));
+            ui.invoke_hide_player();
+            assert!(!ui.get_in_player());
+            assert_eq!(win.is_fullscreen(), inherited);
+            assert!(rx.try_recv().is_err());
+        }
         win.set_fullscreen(true);
         ui.invoke_show_player();
         assert!(ui.get_video_fullscreen());

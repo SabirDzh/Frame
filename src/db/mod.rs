@@ -113,7 +113,7 @@ impl Db {
             "CREATE TABLE IF NOT EXISTS recycled(video_id INTEGER PRIMARY KEY REFERENCES videos(id) ON DELETE CASCADE)",
             params![],
         )?;
-        videos::prepare_title_order(&conn)?;
+        videos::prepare_sorting(&conn)?;
         Ok(Self { conn })
     }
 

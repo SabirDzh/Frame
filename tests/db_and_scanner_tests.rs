@@ -154,7 +154,7 @@ fn folder_ranges_are_literal_and_history_survives_the_index_upgrade() {
     let folders = db.child_folders(name, "_%'").unwrap();
     assert_eq!(folders.len(), 1);
     assert_eq!((&*folders[0].name, folders[0].count), ("Кино", 1));
-    for sort in [Sort::Added, Sort::Title] {
+    for sort in [Sort::Added, Sort::Title, Sort::Shortest, Sort::Longest] {
         for continuing in [false, true] {
             for (i, folder) in ["", name, &child].iter().enumerate() {
                 let query = FeedQuery {
@@ -183,6 +183,77 @@ fn folder_ranges_are_literal_and_history_survives_the_index_upgrade() {
             |r| r.get::<_, bool>(0)
         )
         .unwrap()
+    );
+}
+
+#[test]
+fn duration_sort_orders_milliseconds_and_keeps_unknowns_last() {
+    use local_video_library::db::Sort;
+    let temp = Temp::new();
+    let path = temp.path().join("duration.sqlite");
+    let db = Db::open(&path).unwrap();
+    let mut ids = Vec::new();
+    for (folder, title, millis) in [
+        ("A", "A", Some(0)),
+        ("A", "B", Some(2_001)),
+        ("C", "C", Some(7_200_000)),
+        ("A", "D", Some(2_000)),
+        ("A", "E", Some(2_001)),
+        ("A", "F", None),
+        ("A", "G", None),
+    ] {
+        let id = db
+            .upsert_scanned_file(&format!("{folder}/Клип_{title}.mp4"), 7, 8)
+            .unwrap();
+        let job = db.next_pending_job().unwrap().unwrap();
+        assert_eq!(job.video_id, id);
+        if let Some(duration) = millis {
+            db.finish_job(&job, duration, &format!("{id}.jpg")).unwrap();
+        } else if title == "F" {
+            db.fail_job(&job, "broken").unwrap();
+        }
+        db.save_position(id, 100).unwrap();
+        ids.push(id);
+    }
+    let read = |q: &FeedQuery| {
+        db.query_feed(q)
+            .unwrap()
+            .into_iter()
+            .map(|c| ids.iter().position(|&id| id == c.id).unwrap())
+            .collect::<Vec<_>>()
+    };
+    for (sort, order) in [
+        (Sort::Shortest, vec![3, 1, 4, 2, 0, 5, 6]),
+        (Sort::Longest, vec![2, 4, 1, 3, 6, 5, 0]),
+    ] {
+        for continuing in [false, true] {
+            let mut query = FeedQuery {
+                sort,
+                continuing,
+                search: "клип_".into(),
+                ..Default::default()
+            };
+            assert_eq!(read(&query), order);
+            query.rel_dir = Some("A".into());
+            assert_eq!(
+                read(&query),
+                order
+                    .iter()
+                    .copied()
+                    .filter(|n| *n != 2)
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(db.count_feed(&query).unwrap(), 6);
+        }
+    }
+    let job = db.next_pending_job().unwrap().unwrap();
+    db.finish_job(&job, 500, "7.jpg").unwrap();
+    assert_eq!(
+        read(&FeedQuery {
+            sort: Sort::Shortest,
+            ..Default::default()
+        })[0],
+        6
     );
 }
 
@@ -396,15 +467,15 @@ fn feed_pagination_and_folders() {
             .upsert_scanned_file(&format!("{folder}/{title}.mp4"), 100, 55)
             .unwrap();
         conn.execute(
-            "UPDATE videos SET added_at=?1 WHERE id=?2",
-            params![index / 3, id],
+            "UPDATE videos SET added_at=?1, duration_ms=?3 WHERE id=?2",
+            params![index / 3, id, 1000 + (index * 37) % 17],
         )
         .unwrap();
     }
     assert_eq!(db.count_feed(&FeedQuery::default()).unwrap(), 2500);
-    for sort in [Sort::Added, Sort::Title] {
+    for sort in [Sort::Added, Sort::Title, Sort::Shortest, Sort::Longest] {
         let mut ids = BTreeSet::new();
-        let mut previous = (i64::MAX, i64::MAX);
+        let mut previous = None;
         for page in 0..25 {
             let cards = db
                 .query_feed(&FeedQuery {
@@ -416,13 +487,19 @@ fn feed_pagination_and_folders() {
             assert_eq!(cards.len(), 100);
             for (i, c) in cards.iter().enumerate() {
                 assert!(ids.insert(c.id));
-                match sort {
-                    Sort::Added => assert!((c.added_at, c.id) < previous),
+                let key = match sort {
+                    Sort::Added => (-c.added_at, -c.id),
                     Sort::Title => {
-                        assert_eq!(c.title, format!("Видео {:04}", page as usize * 100 + i))
+                        assert_eq!(c.title, format!("Видео {:04}", page as usize * 100 + i));
+                        continue;
                     }
+                    Sort::Shortest => (c.duration_ms.unwrap(), c.id),
+                    Sort::Longest => (-c.duration_ms.unwrap(), -c.id),
+                };
+                if let Some(previous) = previous {
+                    assert!(key > previous);
                 }
-                previous = (c.added_at, c.id);
+                previous = Some(key);
             }
         }
         assert_eq!(ids.len(), 2500);
