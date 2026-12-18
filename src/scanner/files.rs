@@ -74,7 +74,7 @@ pub(super) fn directory(root: &Path, rel: &str, exclude: Option<&Path>) -> Resul
     let resolved = path.canonicalize()?;
     if !resolved.starts_with(root)
         || exclude.is_some_and(|p| resolved.starts_with(p))
-        || volume::inspect_volume(&resolved)? != volume::inspect_volume(root)?
+        || !volume::same_library_volume(root, &resolved)?
     {
         return Err(ErrorKind::PermissionDenied.into());
     }
@@ -236,6 +236,20 @@ mod tests {
     use super::*;
     use crate::common;
     use crate::{db::FeedQuery, scanner::scan_directory};
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn file_commands_on_startup_disk_can_reach_users_but_not_other_mounts() {
+        // A whole-disk library uses the system UUID. /Users is a firmlink
+        // into its paired Data volume, unlike disks mounted under /Volumes.
+        let root = Path::new("/");
+        let users = Path::new("/Users");
+        assert_eq!(directory(root, "Users", None).unwrap(), users);
+        assert!(directory(root, "Users", Some(users)).is_err());
+        assert!(directory(root, "Volumes", None).is_err());
+        assert!(directory(root, "System/Volumes/Data", None).is_err());
+        assert!(directory(root, "Users/../System", None).is_err());
+    }
 
     #[test]
     fn file_commands_keep_history_notes_thumbnail_and_directories() {

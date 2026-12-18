@@ -89,6 +89,18 @@ pub fn inspect_volume(path: &Path) -> Result<VolumeInfo, VolumeError> {
     Ok(platform::inspect(&path.canonicalize()?)?.1)
 }
 
+/// Both paths have already been canonicalized and checked for containment.
+/// Keep the physical UUIDs for saved roots, including roots under /Users.
+pub(crate) fn same_library_volume(root: &Path, directory: &Path) -> io::Result<bool> {
+    #[cfg(target_os = "macos")]
+    if root == Path::new("/") {
+        // Only the startup disk also hosts its paired Data volume at the
+        // logical mount "/". A separately mounted disk keeps its own mount.
+        return Ok(platform::inspect(directory)?.0 == root);
+    }
+    Ok(inspect_volume(directory)? == inspect_volume(root)?)
+}
+
 pub fn save_root(path: &Path) -> Result<SavedLibraryRoot, VolumeError> {
     check_local_path(path)?;
     let path = path.canonicalize()?;
@@ -366,6 +378,7 @@ mod platform {
         ) -> i32;
     }
     const LOCAL: u32 = 0x1000;
+    const MNT_EXT_ROOT_DATA_VOL: u32 = 0x00000001;
     const NOWAIT: i32 = 2;
     fn c_path(path: &Path) -> io::Result<CString> {
         Ok(CString::new(path.as_os_str().as_bytes())?)
@@ -422,7 +435,7 @@ mod platform {
         let mount = name(&stat);
         let info = uuid(mount)?;
         // APFS presents the system Data volume via firmlinks such as /Users.
-        let logical = if stat.flags_ext & 1 != 0 && !path.starts_with(mount) {
+        let logical = if stat.flags_ext & MNT_EXT_ROOT_DATA_VOL != 0 && !path.starts_with(mount) {
             Path::new("/")
         } else {
             mount
@@ -463,7 +476,7 @@ mod platform {
         for stat in filesystems()?.iter().filter(|s| s.flags & LOCAL != 0) {
             let path = name(stat);
             if uuid(path).is_ok_and(|vol| vol.volume_guid == guid) {
-                if stat.flags_ext & 1 != 0 {
+                if stat.flags_ext & MNT_EXT_ROOT_DATA_VOL != 0 {
                     paths.push(PathBuf::from("/"));
                 }
                 paths.push(path.to_path_buf());
