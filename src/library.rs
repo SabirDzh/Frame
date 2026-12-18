@@ -1,7 +1,7 @@
 use super::{AppWindow, Crumb, FolderData, Request, cards::Cards, picker::PickerState};
 use local_video_library::{
     config::AppPaths,
-    db::{Db, FeedQuery, QueueCounts, SavedLibraryRoot},
+    db::{Db, FeedQuery, PreviewSettings, QueueCounts, SavedLibraryRoot},
     scanner::{
         media_tools::MediaTools,
         worker::{IndexEvent, IndexerController, Phase},
@@ -36,6 +36,7 @@ pub struct Library {
     base: AppPaths,
     paths: AppPaths,
     db: Db,
+    previews: PreviewSettings,
     root: Option<SavedLibraryRoot>,
     picker: PickerState,
     worker: Option<IndexerController>,
@@ -53,7 +54,9 @@ pub struct Library {
 
 impl Library {
     pub fn open(base: AppPaths, tx: Sender<Request>, ui: Weak<AppWindow>) -> Result<Self> {
-        let slot = Db::open(&base.db)?.active_library()?;
+        let registry = Db::open(&base.db)?;
+        let slot = registry.active_library()?;
+        let previews = registry.preview_settings()?;
         let paths = base.library(slot)?;
         let db = Db::open(&paths.db)?;
         let root = db.library_root()?;
@@ -63,6 +66,7 @@ impl Library {
             base,
             paths,
             db,
+            previews,
             root,
             picker: PickerState::default(),
             worker: None,
@@ -79,6 +83,15 @@ impl Library {
 
     fn send(&self, apply: impl FnOnce(AppWindow) + Send + 'static) {
         let _ = self.ui.upgrade_in_event_loop(apply);
+    }
+
+    fn publish_preview_settings(&self, failed: bool) {
+        let settings = self.previews;
+        self.send(move |w| {
+            w.set_preview_autoplay(settings.autoplay);
+            w.set_preview_history(settings.history);
+            w.set_preview_settings_error(failed);
+        });
     }
 
     fn label(&self) -> String {
@@ -309,6 +322,14 @@ impl Library {
 
     fn handle(&mut self, msg: Request) -> Result<()> {
         match msg {
+            Request::PreviewSettings(settings) => {
+                let result =
+                    Db::open(&self.base.db).and_then(|db| db.save_preview_settings(settings));
+                if result.is_ok() {
+                    self.previews = settings;
+                }
+                self.publish_preview_settings(result.is_err());
+            }
             Request::Browse(i) => {
                 let result = if i == -3 {
                     self.choose()
@@ -434,13 +455,16 @@ impl Library {
         &mut self,
         playback: &mut super::playback::Playback,
         msg: Option<Request>,
+        handoff: Option<i64>,
     ) -> Result<()> {
         use super::{PlayerAction, playback::Advance};
+        let previous = playback.current_id();
+        let session = self.session;
         let advance = match msg {
             Some(Request::Play(id))
                 if !playback.visible() && self.preparation == Preparation::Ready =>
             {
-                Advance::Play(id, None)
+                Advance::Play(id, handoff)
             }
             Some(Request::Note(event)) => playback.note(&self.db, &self.ui, event)?,
             Some(Request::Translation(event)) => {
@@ -524,26 +548,54 @@ impl Library {
             Advance::Close => self.leave_player(playback)?,
             Advance::Stay => {}
         }
+        if let Some(id) = previous
+            && playback.current_id() != previous
+            && session == self.session
+            && !self.query.continuing
+        {
+            self.refresh_progress(id)?;
+        }
         Ok(())
     }
 
-    fn stop_hover(&self, hover: &mut Option<super::hover::Hover>) {
-        if hover.take().is_some() {
+    fn refresh_progress(&self, id: i64) -> Result<()> {
+        if let Some(row) = self.db.video_card(id)? {
+            let view = self.view;
+            let fraction = super::cards::progress(&row);
+            self.send(move |w| Cards::with(&w, |m| m.set_progress(view, id, fraction)));
+        }
+        Ok(())
+    }
+
+    fn stop_hover(&mut self, hover: &mut Option<super::hover::Hover>) -> Result<()> {
+        if let Some(player) = hover.take() {
+            let changed = player.finish(&self.db);
             if let Some(w) = &self.worker {
                 w.set_player_active(false);
             }
             self.send(|w| {
                 w.set_hover_id(Default::default());
-                w.set_hover_progress(0.);
+                w.set_hover_duration(0.);
+                w.set_hover_elapsed(0.);
                 w.set_hover_image(Image::default());
             });
+            if let Some(id) = changed? {
+                if self.query.continuing {
+                    // Refresh order/membership only after leaving the card.
+                    self.load_view(false)?;
+                } else {
+                    self.refresh_progress(id)?;
+                }
+            }
         }
+        Ok(())
     }
 
     pub fn run(mut self, rx: Receiver<Request>) {
         use std::{sync::mpsc::RecvTimeoutError, time::Duration};
         let mut playback = super::playback::Playback::default();
-        let mut hover = None;
+        let mut hover: Option<super::hover::Hover> = None;
+        self.publish_preview_settings(false);
         if self.start().is_err() {
             self.error();
         }
@@ -566,10 +618,20 @@ impl Library {
             };
             // Stop the small player before changing roots, starting playback,
             // or handing the disk back to the background indexer.
-            if matches!(
+            if let Some(Request::HoverSeek(id, fraction)) = msg
+                && let Some(h) = &mut hover
+            {
+                h.seek(id, fraction);
+            }
+            let handoff = match (&msg, &hover) {
+                (Some(Request::Play(id)), Some(h)) => h.handoff(*id),
+                _ => None,
+            };
+            let cancel = matches!(
                 msg,
                 Some(
                     Request::Hover(_)
+                        | Request::PreviewSettings(_)
                         | Request::Play(_)
                         | Request::Quit
                         | Request::Check
@@ -579,14 +641,26 @@ impl Library {
                         | Request::Toggle
                         | Request::Index(_, IndexEvent::Scanned(_, true))
                 )
-            ) || hover
-                .as_mut()
-                .is_some_and(|h: &mut super::hover::Hover| !h.tick(&self.ui))
+            );
+            let finished = !cancel
+                && hover
+                    .as_mut()
+                    .is_some_and(|h| match h.tick(&self.db, &self.ui) {
+                        Ok(playing) => !playing,
+                        Err(e) => {
+                            eprintln!("Preview position: {e}");
+                            true
+                        }
+                    });
+            if (cancel || finished)
+                && let Err(e) = self.stop_hover(&mut hover)
             {
-                self.stop_hover(&mut hover);
+                eprintln!("Preview: {e}");
+                self.error();
             }
             if let Some(Request::Hover(key)) = msg {
                 if let (Some(id), Some(root)) = (key, self.root.as_ref())
+                    && self.previews.autoplay
                     && !playback.visible()
                     && self.preparation == Preparation::Ready
                     && self
@@ -594,7 +668,8 @@ impl Library {
                         .as_ref()
                         .is_none_or(|w| w.pause_for_playback(Duration::from_secs(2)))
                 {
-                    hover = super::hover::Hover::open(&self.db, root, id).ok();
+                    hover =
+                        super::hover::Hover::open(&self.db, root, id, self.previews.history).ok();
                     if hover.is_none()
                         && let Some(w) = &self.worker
                     {
@@ -606,7 +681,7 @@ impl Library {
             if matches!(msg, Some(Request::Quit)) {
                 break;
             }
-            if let Err(err) = self.dispatch(&mut playback, msg) {
+            if let Err(err) = self.dispatch(&mut playback, msg, handoff) {
                 eprintln!("Library: {err}");
                 if playback.visible() {
                     playback.failed(&self.db, self.worker.as_ref(), &self.ui);
@@ -615,6 +690,9 @@ impl Library {
                     self.error();
                 }
             }
+        }
+        if let Err(e) = self.stop_hover(&mut hover) {
+            eprintln!("Preview: {e}");
         }
         if playback.visible() {
             if let Some(worker) = &self.worker {
@@ -631,6 +709,37 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hover_settings_survive_reopening_the_registry_with_another_library() {
+        let tmp = crate::common::Temp::new();
+        let data = tmp.path().join("LocalVideoLibrary");
+        let base = AppPaths {
+            db: data.join("library.sqlite"),
+            thumbs: data.join("thumbs"),
+            logs: data.join("logs"),
+            data,
+        };
+        std::fs::create_dir_all(&base.thumbs).unwrap();
+        std::fs::create_dir_all(&base.logs).unwrap();
+        let (tx, _) = std::sync::mpsc::channel();
+        let mut library = Library::open(base.clone(), tx.clone(), Weak::default()).unwrap();
+        let settings = PreviewSettings {
+            autoplay: true,
+            history: false,
+        };
+        library.handle(Request::PreviewSettings(settings)).unwrap();
+        let mut root = volume::save_root(tmp.path()).unwrap();
+        library.db.save_library_root(&root).unwrap();
+        root.relative_root = "other".into();
+        let slot = library.db.library_slot(&root).unwrap();
+        assert_ne!(slot, 0);
+        library.db.activate_library(slot).unwrap();
+        drop(library);
+        let reloaded = Library::open(base.clone(), tx, Weak::default()).unwrap();
+        assert_ne!(reloaded.paths.db, base.db);
+        assert_eq!(reloaded.previews, settings);
+    }
 
     #[test]
     fn cached_library_requires_a_complete_snapshot_even_if_paused() {

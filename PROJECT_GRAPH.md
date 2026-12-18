@@ -28,6 +28,9 @@ flowchart TD
     Q --> UI
     L --> H["hover.rs"]
     H --> V
+    H -->|позиция превью| DB
+    UI --> HP["preview_settings.slint"]
+    HP -->|настройки карточек| L
     P --> T["translation/ · по запросу"]
     T -->|текст| Y["Яндекс Переводчик"]
     UI --> U["updates.rs"]
@@ -53,7 +56,8 @@ flowchart TD
 | `search` | Поиск по названию, задержка ввода, LIKE | `src/ui/app.slint#search-box :=` → `src/ui/app.slint#search-delay :=` → `src/main.rs#window.on_query` → `src/db/videos.rs#fn pattern(` → `src/db/videos.rs#fn query_feed_page` | `sparse_search_hint` |
 | `sort` | Сортировка по имени и дате добавления | `src/ui/app.slint#<bool> title-order:` → `src/main.rs#window.on_query` → `src/library.rs#fn load_view` → `src/db/videos.rs#fn title_key` → `src/db/videos.rs#fn query_feed_page` | `series_sort` |
 | `folders` | Папки, хлебные крошки | `src/ui/folders.slint#component Breadcrumbs` → `src/library.rs#fn load_view` → `src/db/videos.rs#fn child_folders` | `feed_pagination_and_folders` |
-| `hover` | Превью видео при наведении | `src/ui/feed.slint#component VideoTile` → `src/main.rs#window.on_hover_video` → `src/hover.rs#fn open(` → `src/player/mod.rs#fn new_preview` | `hover_video_is_small` |
+| `hover` | Воспроизведение и перемотка в карточке, передача позиции плееру | `src/ui/feed.slint#component VideoTile` → `src/main.rs#window.on_hover_video` → `src/library.rs#let handoff = match` → `src/hover.rs#fn open(` → `src/player/mod.rs#fn new_preview` | `hover_` |
+| `preview-settings` | Настройки превью, автозапуск и история карточек | `src/ui/app.slint#PreviewSettingsPanel {` → `src/ui/preview_settings.slint#component PreviewSettingsPanel` → `src/library.rs#fn publish_preview_settings` → `src/db/playback.rs#fn preview_settings(` | `hover_settings_persist` |
 | `play` | Плеер, открытие, остановка | `src/ui/player_view.slint#component PlayerView` → `src/library.rs#fn dispatch` → `src/playback.rs#fn open(` → `src/player/mod.rs#fn open_file` | `libvlc_stop_and_reopen` |
 | `frame` | Кадр, размер, размытие, LibVLC | `src/player/vlc_ffi.rs#struct Api` → `src/player/frames.rs#struct Surface` → `src/playback.rs#fn tick(` → `src/backdrop.rs#fn blurred` → `src/ui/player_view.slint#canvas :=` | `background_softens_edges` |
 | `window` | Полный экран, мини-плеер, PiP, заголовок | `src/ui/app.slint#function set-video-fullscreen` → `src/surfaces.rs#struct Fullscreen` → `src/ui/mini_player.slint#component MiniWindow` → `src/ui/window_controls.slint#component WindowControls` → `src/main.rs#with_titlebar_transparent` | `library_controls_and_video_layout` |

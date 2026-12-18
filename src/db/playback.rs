@@ -1,6 +1,57 @@
 use super::{Db, Result};
 use rusqlite::{OptionalExtension, params};
 
+/// Stored in the registry DB, shared by every library on this machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PreviewSettings {
+    pub autoplay: bool,
+    pub history: bool,
+}
+
+impl Db {
+    fn prepare_preview_settings(&self) -> Result<()> {
+        self.conn.execute(
+            "CREATE TABLE IF NOT EXISTS preview_settings(
+                id INTEGER PRIMARY KEY CHECK(id=1),
+                autoplay INTEGER NOT NULL CHECK(autoplay IN(0,1)),
+                history INTEGER NOT NULL CHECK(history IN(0,1)))",
+            params![],
+        )?;
+        Ok(())
+    }
+
+    pub fn preview_settings(&self) -> Result<PreviewSettings> {
+        self.prepare_preview_settings()?;
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT autoplay,history FROM preview_settings WHERE id=1",
+                params![],
+                |r| {
+                    Ok(PreviewSettings {
+                        autoplay: r.get(0)?,
+                        history: r.get(1)?,
+                    })
+                },
+            )
+            .optional()?
+            .unwrap_or(PreviewSettings {
+                autoplay: true,
+                history: true,
+            }))
+    }
+
+    pub fn save_preview_settings(&self, settings: PreviewSettings) -> Result<()> {
+        self.prepare_preview_settings()?;
+        self.conn.execute(
+            "INSERT INTO preview_settings(id,autoplay,history) VALUES(1,?1,?2)
+             ON CONFLICT(id) DO UPDATE SET autoplay=excluded.autoplay,history=excluded.history",
+            params![settings.autoplay, settings.history],
+        )?;
+        Ok(())
+    }
+}
+
 impl Db {
     pub fn save_position(&self, video_id: i64, position_ms: i64) -> Result<()> {
         self.conn.execute(
@@ -53,5 +104,26 @@ impl Db {
             .prepare_cached(sql)?
             .query_row(params![video_id], |row| row.get(0))
             .optional()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hover_settings_persist_without_touching_existing_positions() {
+        let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+        let id = db.upsert_scanned_file("film.mp4", 1, 0).unwrap();
+        db.save_position(id, 17_000).unwrap();
+        let mut settings = db.preview_settings().unwrap();
+        assert!(settings.autoplay && settings.history);
+        for (autoplay, history) in [(true, false), (false, true), (false, false), (true, true)] {
+            settings.autoplay = autoplay;
+            settings.history = history;
+            db.save_preview_settings(settings).unwrap();
+            assert_eq!(db.preview_settings().unwrap(), settings);
+            assert_eq!(db.position(id).unwrap(), Some(17_000));
+        }
     }
 }

@@ -1,6 +1,7 @@
 mod notes;
 pub use notes::VideoNote;
 mod playback;
+pub use playback::PreviewSettings;
 mod queue;
 mod selection;
 mod videos;

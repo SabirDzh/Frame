@@ -64,14 +64,17 @@ struct Tile {
     data: VideoData,
 }
 
+pub fn progress(card: &VideoCard) -> f32 {
+    card.duration_ms
+        .filter(|&length| length > 0)
+        .map_or(0., |length| {
+            (card.position_ms.unwrap_or(0) as f32 / length as f32).clamp(0., 1.)
+        })
+}
+
 impl Tile {
     fn new(card: VideoCard, root: &str, following_at: Option<i64>) -> Self {
-        let duration_ms = card.duration_ms.unwrap_or_default();
-        let fraction = if duration_ms > 0 {
-            (card.position_ms.unwrap_or(0) as f32 / duration_ms as f32).clamp(0., 1.)
-        } else {
-            0.
-        };
+        let fraction = progress(&card);
         Self {
             id: card.id,
             image_name: card.thumb_path,
@@ -217,6 +220,15 @@ impl Cards {
     pub fn refresh(&self, id: i64) {
         if self.find(id, |_| {}).is_some() {
             let _ = self.tx.send(Request::Refresh(self.view.get(), id));
+        }
+    }
+
+    // A changed playback position never invalidates the decoded JPEG.
+    pub fn set_progress(&self, view: u64, id: i64, fraction: f32) {
+        if view == self.view.get()
+            && let Some(i) = self.find(id, |t| t.data.fraction = fraction)
+        {
+            self.notify.row_changed(i);
         }
     }
 
@@ -431,6 +443,10 @@ mod tests {
         cards.preview(2, first, Some(Pixels::new(1, 1)));
         assert!(!cards.row_data(1).unwrap().ready);
         cards.preview(3, first, Some(Pixels::new(1, 1)));
+        cards.set_progress(3, first, 0.75);
+        cards.set_progress(2, first, 0.25);
+        assert_eq!(cards.row_data(1).unwrap().fraction, 0.75);
+        assert_eq!(cards.row_data(0).unwrap().fraction, 0.);
         assert!(cards.row_data(1).unwrap().ready);
         assert!(!cards.row_data(0).unwrap().ready);
         assert!(rx.try_recv().is_err());

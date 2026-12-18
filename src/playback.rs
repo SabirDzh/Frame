@@ -192,6 +192,10 @@ impl Playback {
             .map(|item| item.id)
     }
 
+    pub fn current_id(&self) -> Option<i64> {
+        self.current.as_ref().map(|item| item.id)
+    }
+
     pub fn choose_following(&mut self, db: &Db, serial: u64, id: i64) -> Result<Advance> {
         if self.catalog_anchor(serial).is_none() {
             return Ok(Advance::Stay);

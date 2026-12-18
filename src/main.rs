@@ -22,7 +22,7 @@ mod common;
 use cards::Cards;
 use local_video_library::{
     config::AppPaths,
-    db::{FeedQuery, Sort},
+    db::{FeedQuery, PreviewSettings, Sort},
     scanner::worker::IndexEvent,
 };
 use slint::{ComponentHandle, ModelRc};
@@ -36,6 +36,8 @@ enum Request {
     FollowingPreview(u64, i64, String),
     PlayFollowing(u64, i64),
     Hover(Option<i64>),
+    HoverSeek(i64, f32),
+    PreviewSettings(PreviewSettings),
     Rescan,
     Control(PlayerAction, f32),
     Backdrop(bool),
@@ -109,6 +111,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let hover = tx.clone();
     window.on_hover_video(move |key| {
         let _ = hover.send(Request::Hover(key.parse().ok()));
+    });
+    let seek = tx.clone();
+    window.on_hover_seek(move |key, fraction| {
+        if let Ok(id) = key.parse() {
+            let _ = seek.send(Request::HoverSeek(id, fraction));
+        }
+    });
+    let settings = tx.clone();
+    window.on_save_preview_settings(move |autoplay, history| {
+        let _ = settings.send(Request::PreviewSettings(PreviewSettings {
+            autoplay,
+            history,
+        }));
     });
     let rescan = tx.clone();
     window.on_rescan(move || {
@@ -302,6 +317,7 @@ mod tests {
         ui.set_new_version("".into());
         click(620., 300.);
         assert!(!ui.get_updates_open());
+        check_inline_preview(&ui, advance);
         window.set_size(LogicalSize::new(760., 520.));
         for (x, section) in [(380., 1), (520., 2), (240., 0)] {
             click(x, 118.);
@@ -314,6 +330,121 @@ mod tests {
         assert!(!ui.get_updates_open());
         check_player_layout(&ui, advance);
         ui.hide().unwrap();
+    }
+
+    fn check_inline_preview(ui: &super::AppWindow, advance: impl Fn(u64)) {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        use slint::{ComponentHandle, Image, LogicalPosition, Rgba8Pixel, SharedPixelBuffer};
+        use std::{
+            cell::{Cell, RefCell},
+            rc::Rc,
+        };
+
+        let window = ui.window();
+        let point = |x, y| LogicalPosition::new(x, y);
+        let move_to = |x, y| {
+            window.dispatch_event(WindowEvent::PointerMoved {
+                position: point(x, y),
+            })
+        };
+        let button = PointerEventButton::Left;
+        let drag = |x, y, to| {
+            move_to(x, y);
+            window.dispatch_event(WindowEvent::PointerPressed {
+                position: point(x, y),
+                button,
+            });
+            move_to(to, y);
+            window.dispatch_event(WindowEvent::PointerReleased {
+                position: point(to, y),
+                button,
+            });
+        };
+        let click = |x, y| drag(x, y, x);
+        ui.set_preview_autoplay(true);
+        ui.set_preview_history(true);
+        let weak = ui.as_weak();
+        ui.on_save_preview_settings(move |autoplay, history| {
+            let ui = weak.unwrap();
+            ui.set_preview_autoplay(autoplay);
+            ui.set_preview_history(history);
+        });
+        let played = Rc::new(Cell::new(0));
+        let out = played.clone();
+        ui.on_play(move |_| out.set(out.get() + 1));
+        let seeks = Rc::new(RefCell::new(Vec::new()));
+        let out = seeks.clone();
+        ui.on_hover_seek(move |key, fraction| out.borrow_mut().push((key.to_string(), fraction)));
+        let hovered = Rc::new(RefCell::new(Vec::new()));
+        let out = hovered.clone();
+        ui.on_hover_video(move |key| out.borrow_mut().push(key.to_string()));
+        ui.set_cards(
+            [super::VideoData {
+                key: "42".into(),
+                title: "Тест".into(),
+                duration: "01:00:00".into(),
+                ..Default::default()
+            }]
+            .as_slice()
+            .into(),
+        );
+        advance(20);
+        window.take_snapshot().unwrap();
+        click(1061., 57.);
+        assert!(ui.get_preview_settings_open());
+        click(1140., 211.);
+        assert!(ui.get_preview_autoplay() && !ui.get_preview_history());
+        click(1140., 163.);
+        click(600., 110.);
+        assert!(!ui.get_preview_settings_open() && !ui.get_preview_autoplay());
+        move_to(90., 280.);
+        advance(10);
+        advance(600);
+        assert!(hovered.borrow().is_empty());
+        click(1061., 57.);
+        click(1140., 163.);
+        click(600., 110.);
+        assert!(ui.get_preview_autoplay() && !ui.get_preview_history());
+        move_to(90., 280.);
+        advance(5);
+        advance(400);
+        assert!(hovered.borrow().is_empty());
+        advance(80);
+        assert_eq!(*hovered.borrow(), ["42"]);
+        let mut frame = SharedPixelBuffer::new(320, 180);
+        frame
+            .make_mut_slice()
+            .fill(Rgba8Pixel::new(10, 40, 120, 255));
+        ui.set_hover_image(Image::from_rgba8(frame));
+        ui.set_hover_elapsed(900.);
+        ui.set_hover_duration(3600.);
+        ui.set_hover_id("42".into());
+        advance(160);
+        let preview = window.take_snapshot().unwrap();
+        // The red played section should fill just the first quarter of the track.
+        let red = |x: usize| (344..350).any(|y| preview.as_slice()[y * 1220 + x].r > 225);
+        assert!(red(75) && !red(140));
+        click(170., 347.);
+        drag(80., 347., 234.);
+        assert_eq!(played.get(), 0);
+        let fractions = seeks.borrow();
+        assert_eq!(fractions.len(), 2);
+        for ((key, fraction), want) in fractions.iter().zip([0.5, 0.75]) {
+            assert_eq!(key, "42");
+            assert!((fraction - want).abs() < 0.01);
+        }
+        click(110., 260.);
+        assert_eq!(played.get(), 1);
+        ui.set_library_focused(false);
+        advance(20);
+        assert_eq!(*hovered.borrow(), ["42", ""]);
+        ui.set_library_focused(true);
+        move_to(420., 410.);
+        advance(20);
+        assert_eq!(*hovered.borrow(), ["42", ""]);
+        ui.set_cards(Default::default());
+        ui.set_hover_id(Default::default());
+        ui.set_hover_image(Image::default());
     }
 
     // Test the actual software-rendered pixels, including the edges of the

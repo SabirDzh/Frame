@@ -6,6 +6,7 @@ import { IndexStatus, ScanCenter } from "index_status.slint";
 import { Theme, Sections, IconAction } from "common.slint";
 import { WindowControls } from "window_controls.slint";
 import { UpdatePanel } from "updates.slint";
+import { PreviewSettingsPanel } from "preview_settings.slint";
 import { PlayerAction, PlayerView, PlaybackOptions, PlaybackInfo, Cue } from "player_view.slint";
 export { PlayerAction, PlaybackOptions, PlaybackInfo, Cue }
 import { Feed, VideoData } from "feed.slint";
@@ -54,7 +55,7 @@ export component AppWindow inherits Window {
     callback install-update();
     in property <bool> installing;
     in property <int> update-progress;
-    public function show-update-result() { self.updates-open = true; }
+    public function show-update-result() { self.preview-settings-open = false; self.updates-open = true; }
     in property <[string]> choices;
     in property <string> location;
     in property <string> choose-error;
@@ -71,14 +72,14 @@ export component AppWindow inherits Window {
     private property <string> date-label: section == 2 ? "По дате просмотра" : "По дате добавления";
     private property <length> sort-width: 214px;
     private property <length> header-y: header-offset + 21px;
-    private property <length> center-width: min(488px, body-width - 292px);
+    private property <length> center-width: min(488px, body-width - 316px);
     private property <length> status-y: tab-top + (loading ? 8px : 58px);
     private property <length> tab-top: title-height + 66px;
     private property <bool> ready: has-source && !loading;
     private property <bool> nested: section == 1 && directory != "";
     private property <bool> warning: offline || problem != "";
     changed warning => { if root.warning { root.sorting = false; } }
-    changed loading => { if root.loading && !root.watching { root.sorting = false; if !root.installing { root.updates-open = false; } surface.focus(); } }
+    changed loading => { if root.loading && !root.watching { root.sorting = false; root.preview-settings-open = false; if !root.installing { root.updates-open = false; } surface.focus(); } }
     private property <length> margin: self.width >= 1000px ? 34px : 24px;
     private property <length> body-width: self.width - 2*margin;
     callback query(int, string, string, bool);
@@ -87,9 +88,17 @@ export component AppWindow inherits Window {
     callback check-volume();
     callback rescan();
     callback hover-video(string);
+    callback hover-seek(string, float);
+    callback save-preview-settings(bool, bool);
+    in property <bool> preview-autoplay;
+    in property <bool> library-focused: true;
+    in property <bool> preview-history;
+    in property <bool> preview-settings-error;
+    out property <bool> preview-settings-open;
     in property <string> hover-id;
     in property <image> hover-image;
-    in property <float> hover-progress;
+    in property <float> hover-duration;
+    in property <float> hover-elapsed;
     callback play(string);
     callback control(PlayerAction,float);
     callback backdrop-needed(bool);
@@ -208,7 +217,7 @@ export component AppWindow inherits Window {
 
     forward-focus: surface;
     function library-key(event:KeyEvent) -> bool {
-        if self.watching || self.choosing || self.updates-open || event.repeat { return false; }
+        if self.watching || self.choosing || self.updates-open || self.preview-settings-open || event.repeat { return false; }
         if event.text == Key.F5 || ((event.modifiers.control || event.modifiers.meta) && (event.text == "r" || event.text == "R" || event.text == "к" || event.text == "К")) {
             if self.ready { self.rescan(); }
             return true;
@@ -233,6 +242,10 @@ export component AppWindow inherits Window {
     surface := FocusScope {
         key-pressed(event) => {
             if root.watching { return reject; }
+            if root.preview-settings-open {
+                if event.text == Key.Escape { root.preview-settings-open = false; }
+                return accept;
+            }
             if event.text == Key.Escape {
                 if root.installing { return accept; }
                 root.updates-open = false;
@@ -289,7 +302,7 @@ export component AppWindow inherits Window {
                 }
                 single-line: true; color: Theme.fg; font-size: 15px;
                 vertical-alignment: center;
-                enabled: root.ready && !root.choosing && !root.watching && !root.updates-open;
+                enabled: root.ready && !root.choosing && !root.watching && !root.updates-open && !root.preview-settings-open;
                 selection-background-color: Theme.focus;
                 selection-foreground-color: #ffffff;
                 edited => {
@@ -377,10 +390,12 @@ export component AppWindow inherits Window {
         y: root.tab-top + (root.nested ? 160px : 112px);
         height: parent.height - self.y;
         cards: root.cards; folders: root.folders;
-        preview-enabled: self.visible && !root.offline && !root.choosing && !root.updates-open && !root.sorting && !root.minimized && !root.in-player;
-        hover-id: root.hover-id; hover-image: root.hover-image; hover-progress: root.hover-progress;
+        preview-enabled: root.preview-autoplay && root.library-focused && !root.preview-settings-open && self.visible && !root.offline &&
+            !root.choosing && !root.updates-open && !root.sorting && !root.minimized && !root.in-player;
+        hover-id: root.hover-id; hover-image: root.hover-image;
+        hover-duration: root.hover-duration; hover-elapsed: root.hover-elapsed;
         hover-video(key) => { root.hover-video(key); }
-        continuing: root.section == 2;
+        hover-seek(key, fraction) => { root.hover-seek(key, fraction); }
         play(key) => {
             if root.ready && !root.offline {
                 if search-delay.running { root.refresh(); }
@@ -449,6 +464,11 @@ export component AppWindow inherits Window {
             font-size: 24px; font-weight: 750; letter-spacing: -0.6px;
         }
         if !root.loading: IconAction {
+            x: parent.width - 146px; icon: @image-url("icons/settings.svg");
+            label: "Настройки превью в каталоге";
+            activated => { surface.focus(); root.preview-settings-open = true; }
+        }
+        if !root.loading: IconAction {
             x: parent.width - 94px; icon: @image-url("icons/update.svg");
             label: (root.new-version != "" ? "Есть обновление" : "Проверка обновлений") + ", версия " + root.app-version;
             badge: root.new-version != "";
@@ -458,6 +478,16 @@ export component AppWindow inherits Window {
             x: parent.width - self.width; icon: @image-url("icons/add.svg");
             label: "Выбрать папку"; primary: true;
             activated => { root.open-picker(); }
+        }
+    }
+    if root.preview-settings-open: Rectangle {
+        TouchArea { clicked => { root.preview-settings-open = false; } }
+        PreviewSettingsPanel {
+            x: parent.width - root.margin - self.width; y: root.header-offset + 72px;
+            autoplay: root.preview-autoplay; history: root.preview-history;
+            failed: root.preview-settings-error;
+            save(autoplay, history) => { root.save-preview-settings(autoplay, history); }
+            dismiss => { root.preview-settings-open = false; }
         }
     }
     if root.updates-open: Rectangle {

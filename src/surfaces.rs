@@ -104,6 +104,12 @@ fn detach(app: &AppWindow, mini: &MiniWindow) {
 fn media_keys(window: &slint::Window, app: &AppWindow, mini: bool) {
     let weak = app.as_weak();
     window.on_winit_window_event(move |_, event| {
+        if !mini
+            && let WindowEvent::Focused(focused) = event
+            && let Some(app) = weak.upgrade()
+        {
+            app.set_library_focused(*focused);
+        }
         let WindowEvent::KeyboardInput { event, .. } = event else {
             return EventResult::Propagate;
         };

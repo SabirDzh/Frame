@@ -1,5 +1,6 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "common.slint";
+import { VideoTime } from "player_controls.slint";
 import { Scrollbar } from "scrollbar.slint";
 import { FolderTile, FolderData } from "folders.slint";
 
@@ -18,13 +19,23 @@ export struct VideoData {
 component VideoTile inherits Rectangle {
     callback play();
     callback hover(string,bool);
+    callback seek(float);
     in property <image> hover-image;
-    in property <float> hover-progress;
+    in property <float> hover-duration;
+    in property <float> hover-elapsed;
     in property <string> hover-id;
     in property <bool> preview-enabled;
-    private property <string> pointed: preview-enabled && hit.has-hover ? video.key : "";
+    private property <string> pointed: preview-enabled && (hit.has-hover ||
+        (seek-press && hit.pressed && last == video.key)) ? video.key : "";
     private property <string> last;
     private property <bool> live: pointed != "" && pointed == hover-id && hover-image.width > 0;
+    private property <bool> on-track: live && hover-duration > 0 && hit.has-hover
+        && hit.mouse-y >= art.height - 26px && hit.mouse-y <= art.height;
+    private property <bool> seek-press;
+    private property <bool> dragging: live && seek-press && hit.pressed;
+    private property <float> pointer: clamp((hit.mouse-x - 10px) / max(1px, art.width - 20px), 0, 1);
+    private property <float> head: dragging ? pointer :
+        hover-duration > 0 ? clamp(hover-elapsed / hover-duration, 0, 1) : 0;
     changed pointed => {
         wait.stop();
         if last != "" { root.hover(last,false); last = ""; }
@@ -44,7 +55,6 @@ component VideoTile inherits Rectangle {
     accessible-label: "Смотреть " + video.title;
     accessible-action-default => { root.play(); }
     in property <VideoData> video;
-    in property <bool> continuing;
     art := Rectangle {
         y: 0px; height: root.width * 9 / 16;
         background: Theme.panel;
@@ -70,7 +80,7 @@ component VideoTile inherits Rectangle {
         }
         if root.video.duration != "" && !root.live: Rectangle {
             x: parent.width - self.width - 9px;
-            y: parent.height - self.height - (root.continuing ? 20px : 9px);
+            y: parent.height - self.height - (root.video.fraction > 0 ? 16px : 9px);
             width: duration-text.preferred-width + 17px; height: 24px;
             background: Theme.overlay;
             border-radius: 12px;
@@ -93,10 +103,43 @@ component VideoTile inherits Rectangle {
             }
         }
         if root.live: Rectangle {
-            y: parent.height - 3px; height: 3px; background: #ffffff3d;
-            Rectangle { x: 0px; width: root.hover-progress * parent.width; background: Theme.accent; }
+            y: parent.height - 70px; height: 70px;
+            background: @linear-gradient(180deg, #00000000, #000000c4);
+            Rectangle {
+                height: 23px; width: time.preferred-width + 16px; border-radius: 12px;
+                y: root.hover-duration > 0 ? 19px : 37px;
+                x: root.on-track || root.dragging ?
+                    clamp(10px + root.pointer * (parent.width - 20px) - self.width / 2, 8px, parent.width - self.width - 8px)
+                    : parent.width - self.width - 9px;
+                background: Theme.overlay;
+                time := Text {
+                    text: VideoTime.timestamp(root.on-track || root.dragging ? root.pointer * root.hover-duration : root.hover-elapsed)
+                        + (root.hover-duration > 0 ? " / " + VideoTime.timestamp(root.hover-duration) : "");
+                    font-size: 12px; font-weight: 600; color: white;
+                    horizontal-alignment: center; vertical-alignment: center;
+                }
+            }
+            if root.hover-duration > 0: Rectangle {
+                x: 10px; width: parent.width - 20px; height: root.on-track || root.dragging ? 6px : 4px;
+                y: parent.height - 13px - self.height / 2;
+                border-radius: self.height / 2; background: #ffffff55;
+                accessible-role: slider; accessible-label: "Перемотка в карточке";
+                accessible-value: round(root.head * 100);
+                accessible-action-increment => { root.seek(min(1, root.head + 5 / root.hover-duration)); }
+                accessible-action-decrement => { root.seek(max(0, root.head - 5 / root.hover-duration)); }
+                if root.on-track: Rectangle {
+                    x: 0px; width: parent.width * root.pointer; background: #ffffff36; border-radius: 3px;
+                }
+                Rectangle {
+                    x: 0px; width: root.head * parent.width; background: Theme.accent; border-radius: 3px;
+                }
+                if root.on-track || root.dragging: Rectangle {
+                    x: root.head * parent.width - self.width / 2;
+                    width: 13px; height: self.width; border-radius: self.width / 2; background: Theme.accent;
+                }
+            }
         }
-        if !root.live && root.continuing && root.video.fraction > 0: Rectangle {
+        if !root.live && root.video.fraction > 0: Rectangle {
             x: 10px; width: parent.width - 20px; height: 4px; y: parent.height - 10px;
             border-radius: 2px; background: #ffffff60;
             Rectangle {
@@ -125,8 +168,17 @@ component VideoTile inherits Rectangle {
     hit := TouchArea {
         height: art.height + 53px; y: 0px;
         enabled: root.video.key != "";
-        mouse-cursor: pointer;
-        clicked => { root.play(); }
+        mouse-cursor: MouseCursor.pointer;
+        pointer-event(e) => {
+            if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                root.seek-press = root.on-track;
+            }
+            if e.button == PointerEventButton.left && e.kind == PointerEventKind.up
+                && root.seek-press && root.live {
+                root.seek(root.pointer);
+            }
+        }
+        clicked => { if !root.seek-press { root.play(); } }
     }
 }
 
@@ -134,9 +186,11 @@ export component Feed inherits Rectangle {
     in property <[VideoData]> cards;
     in property <string> hover-id;
     in property <image> hover-image;
-    in property <float> hover-progress;
+    in property <float> hover-duration;
+    in property <float> hover-elapsed;
     in property <bool> preview-enabled;
     callback hover-video(string);
+    callback hover-seek(string, float);
     private property <string> requested;
     function set-hover(key:string) {
         if self.requested != key {
@@ -148,7 +202,6 @@ export component Feed inherits Rectangle {
     changed scroll => { self.set-hover(""); }
     changed preview-enabled => { if !self.preview-enabled { self.set-hover(""); } }
     in property <[FolderData]> folders;
-    in property <bool> continuing;
     callback enter(string);
     callback play(string);
     public function rewind() { list.content-y = 0px; }
@@ -176,11 +229,12 @@ export component Feed inherits Rectangle {
                     x: j * (root.tile-width + 20px); y: 0px;
                     width: root.tile-width; height: parent.height;
                     video: root.cards[(i - root.folder-rows) * root.columns + j];
-                    continuing: root.continuing;
                     preview-enabled: root.preview-enabled;
                     hover-id: root.requested == root.hover-id ? root.hover-id : "";
                     hover-image: root.hover-image;
-                    hover-progress: root.hover-progress;
+                    hover-duration: root.hover-duration;
+                    hover-elapsed: root.hover-elapsed;
+                    seek(fraction) => { root.hover-seek(self.video.key, fraction); }
                     hover(key,on) => {
                         if on { root.set-hover(key); }
                         else if key == root.requested { root.set-hover(""); }

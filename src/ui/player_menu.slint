@@ -5,7 +5,7 @@ import { PlayerAction, PlaybackOptions, PlaybackInfo, Cue, Speeds } from "player
 
 export enum Page { closed, settings, speed, audio, subtitles, chapters, translate, sleep, notes }
 
-component Setting inherits Rectangle {
+export component Setting inherits Rectangle {
     in property <image> icon;
     in property <string> label;
     in property <string> value;
