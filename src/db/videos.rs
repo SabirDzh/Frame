@@ -333,6 +333,29 @@ impl Db {
             })?)
     }
 
+    // Match neighbor() exactly. The folder and position come from the
+    // current row, independent of filters or sorting in the library.
+    pub fn following_count(&self, id: i64) -> Result<u32> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT count(*) FROM videos a JOIN videos v ON v.rel_dir=a.rel_dir
+             WHERE a.id=?1 AND a.listed=1 AND v.listed=1 AND (v.title_key,v.id)>(a.title_key,a.id)",
+            )?
+            .query_row(params![id], |r| r.get(0))?)
+    }
+
+    pub fn following_page(&self, id: i64, offset: usize, limit: usize) -> Result<Vec<VideoCard>> {
+        let mut query = self.conn.prepare_cached(concat!(
+            card_sql!(feed),
+            " JOIN videos a ON a.rel_dir=v.rel_dir
+              WHERE a.id=?1 AND a.listed=1 AND v.listed=1 AND (v.title_key,v.id)>(a.title_key,a.id)
+              ORDER BY v.title_key,v.id LIMIT ?2 OFFSET ?3"
+        ))?;
+        let rows = query.query_map(params![id, limit.min(100) as i64, offset as i64], read_card)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn video_card(&self, id: i64) -> Result<Option<VideoCard>> {
         Ok(self
             .conn

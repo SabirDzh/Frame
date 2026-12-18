@@ -10,6 +10,7 @@ mod picker;
 mod playback;
 mod surfaces;
 mod timeline;
+mod translation;
 mod updates;
 mod volume_events;
 
@@ -24,6 +25,10 @@ use std::sync::mpsc;
 
 enum Request {
     Play(i64),
+    Translation(translation::Event),
+    FollowingPage(u64, usize),
+    FollowingPreview(u64, i64, String),
+    PlayFollowing(u64, i64),
     Hover(Option<i64>),
     Rescan,
     Control(PlayerAction, f32),
@@ -88,6 +93,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     window.set_windows_controls(cfg!(windows));
     let (tx, rx) = mpsc::channel::<Request>();
     window.set_cards(ModelRc::new(Cards::new(tx.clone())));
+    window.set_following(ModelRc::new(Cards::following(tx.clone())));
+    let weak = window.as_weak();
+    window.on_play_following(move |key| {
+        if let (Some(w), Ok(id)) = (weak.upgrade(), key.parse::<i64>()) {
+            Cards::with_following(&w, |m| m.choose(id));
+        }
+    });
     let hover = tx.clone();
     window.on_hover_video(move |key| {
         let _ = hover.send(Request::Hover(key.parse().ok()));
@@ -103,6 +115,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     let mini = MiniWindow::new()?;
+    translation::bind(&window, tx.clone());
     surfaces::bind(&window, &mini, tx.clone());
     let backdrop = tx.clone();
     window.on_backdrop_needed(move |needed| {
@@ -220,6 +233,14 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(190));
         platform::update_timers_and_animations();
         assert_eq!(searches.borrow().len(), 2);
+        ui.set_search("".into());
+        click(600., 58.);
+        for key in ["а", "л", "ь", "ш"] {
+            window.dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+            window.dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+        }
+        assert_eq!(ui.get_search(), "альш");
+        assert!(!window.is_fullscreen() && !ui.get_pip());
         ui.set_search("".into());
 
         for (x, section) in [(610., 1), (770., 2), (450., 0)] {
@@ -361,7 +382,117 @@ mod tests {
                 (A::Pip, 0.)
             ]
         );
+        drop(keys);
+        actions.borrow_mut().clear();
+        // Exercise the real key events and pointer hit targets on the last frame.
+        ui.set_playback(super::PlaybackInfo {
+            ended: true,
+            volume: 75,
+            paused: true,
+            rate: 3,
+            ..Default::default()
+        });
+        let click = |x: f32, y: f32| {
+            let position = slint::LogicalPosition::new(x, y);
+            let button = PointerEventButton::Left;
+            window.dispatch_event(WindowEvent::PointerMoved { position });
+            window.dispatch_event(WindowEvent::PointerPressed { position, button });
+            window.dispatch_event(WindowEvent::PointerReleased { position, button });
+        };
+        let _ = window.take_snapshot().unwrap();
+        click(306., 300.);
+        click(494., 300.);
+        assert!(actions.borrow().is_empty());
+        ui.set_has_previous(true);
+        ui.set_has_next(true);
+        click(306., 300.);
+        click(400., 300.);
+        click(494., 300.);
+        key(" ".into());
+        key("а".into());
+        key("А".into());
+        key("ь".into());
+        key("о".into());
+        key("д".into());
+        assert_eq!(
+            &actions.borrow()[..],
+            &[
+                (A::Previous, 0.),
+                (A::Toggle, 0.),
+                (A::Next, 0.),
+                (A::Toggle, 0.),
+                (A::Fullscreen, 0.),
+                (A::Fullscreen, 0.),
+                (A::Volume, 0.),
+                (A::Skip, -10.),
+                (A::Skip, 10.)
+            ]
+        );
+        actions.borrow_mut().clear();
+        // Opening the translation form is local. Text entry must not trigger player keys.
+        let inspected = std::rc::Rc::new(std::cell::Cell::new(0));
+        let visits = inspected.clone();
+        ui.on_inspect_captions(move || visits.set(visits.get() + 1));
+        let submitted = std::rc::Rc::new(std::cell::Cell::new(false));
+        let tick = submitted.clone();
+        ui.on_translate_captions(move |source, lang, key| {
+            assert_eq!(source, 1);
+            assert_eq!(lang, "en");
+            assert_eq!(key, "аf");
+            tick.set(true);
+        });
+        let options = if window.is_fullscreen() { 712. } else { 664. };
+        click(options, 572.);
+        click(475., 456.);
+        slint::platform::update_timers_and_animations();
+        assert!(ui.get_translating());
+        assert_eq!(inspected.get(), 1);
+        assert!(!submitted.get());
+        ui.set_sources(
+            [slint::SharedString::from("Первый"), "Второй".into()]
+                .as_slice()
+                .into(),
+        );
+        let _ = window.take_snapshot().unwrap();
+        click(573., 245.);
+        click(355., 325.);
+        click(321., 383.);
+        key("а".into());
+        key("f".into());
+        assert!(actions.borrow().is_empty());
+        click(554., 463.);
+        assert!(submitted.get());
+        assert!(actions.borrow().is_empty());
+        key(Key::Escape.into());
+        assert!(!ui.get_translating());
+        let picked = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+        let target = picked.clone();
+        ui.on_play_following(move |id| *target.borrow_mut() = id.to_string());
+        ui.set_following(
+            [super::VideoData {
+                key: "9".into(),
+                title: "Серия 3".into(),
+                ..Default::default()
+            }]
+            .as_slice()
+            .into(),
+        );
+        window.dispatch_event(WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(330., 120.),
+            delta_x: 0.,
+            delta_y: -64.,
+        });
+        let _ = window.take_snapshot().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(210));
+        slint::platform::update_timers_and_animations();
+        let _ = window.take_snapshot().unwrap();
+        click(132., 409.);
+        assert_eq!(&*picked.borrow(), "9");
         ui.invoke_hide_player();
+        key("а".into());
+        key("f".into());
+        key("л".into());
+        assert!(actions.borrow().is_empty());
         window.set_fullscreen(false);
         check_mini(ui);
     }
@@ -376,7 +507,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         super::surfaces::bind(ui, &mini, tx);
         ui.set_playback(super::PlaybackInfo {
-            rate: 2,
+            rate: local_video_library::player::NORMAL_RATE,
             volume: 35,
             paused: true,
             fraction: 0.36,
@@ -413,7 +544,28 @@ mod tests {
         expect(A::Seek, 0.5);
         click(531., 326.);
         click(465., 248.);
-        expect(A::Speed, 3.);
+        expect(A::Speed, 4.);
+        click(352., 248.);
+        expect(A::Speed, 0.);
+        click(578., 248.);
+        expect(A::Speed, 11.);
+        click(531., 326.);
+        ui.set_has_previous(true);
+        ui.set_has_next(false);
+        ui.set_playback(super::PlaybackInfo {
+            ended: true,
+            paused: true,
+            rate: 3,
+            ..Default::default()
+        });
+        ui.invoke_sync_mini();
+        let _ = window.take_snapshot().unwrap();
+        click(384., 180.);
+        assert!(rx.try_recv().is_err());
+        click(256., 180.);
+        expect(A::Previous, 0.);
+        click(320., 180.);
+        expect(A::Toggle, 0.);
         click(608., 28.);
         assert!(!ui.get_pip() && ui.get_in_player() && !window.is_visible());
         assert!(rx.try_recv().is_err());

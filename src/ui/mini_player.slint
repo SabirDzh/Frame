@@ -1,4 +1,6 @@
-import { PlayerAction, PlaybackInfo } from "player_controls.slint";
+import { Caption } from "translation.slint";
+import { EndActions } from "end_actions.slint";
+import { PlayerAction, PlaybackInfo, Speeds } from "player_controls.slint";
 import { PlayerKeys } from "player_keys.slint";
 
 component Tool inherits Rectangle {
@@ -66,20 +68,20 @@ component Rail inherits TouchArea {
 component SpeedMenu inherits Rectangle {
     in property <int> rate;
     callback choose(int);
-    private property <[string]> names: ["0,5×","0,75×","1,0×","1,25×","1,5×","1,75×","2,0×"];
+    private property <[string]> names: Speeds.labels;
     width: 306px; height: 110px; background: #292831; border-radius: 16px;
     TouchArea {}
     Text { x: 13px; y: 11px; height: 21px; text: "Скорость воспроизведения"; font-size: 15px; font-weight: 650; color: white; }
     Text { x: parent.width - 66px; width: 53px; y: 11px; height: 21px;
-        text: root.rate == 2 ? "1×" : root.names[root.rate]; font-size: 15px; font-weight: 650;
+        text: root.names[root.rate]; font-size: 15px; font-weight: 650;
         color: #bca3ff; horizontal-alignment: right;
     }
     Rail {
         x: 11px; y: 40px; width: parent.width - 22px; ink: #bda2ff;
-        fraction: root.rate / 6; label: "Скорость воспроизведения";
-        update(f) => { root.choose(round(f * 6)); }
+        fraction: root.rate / Speeds.last; label: "Скорость воспроизведения";
+        update(f) => { root.choose(round(f * Speeds.last)); }
     }
-    for value[i] in [1,2,3,4,6]: Rectangle {
+    for value[i] in [0,3,4,7,11]: Rectangle {
         x: 12px + 57px * i; y: 73px; width: 54px; height: 25px; border-radius: 13px;
         background: value == root.rate ? #bda2ff : hit.has-hover ? #717077 : #515056;
         accessible-role: button; accessible-label: root.names[value];
@@ -105,8 +107,12 @@ export component MiniWindow inherits Window {
     private property <bool> margins: frame.height > 0 && abs(self.width - self.height * frame.width / max(frame.height,1)) > 0.1px;
     callback margins-changed(bool);
     changed margins => { self.margins-changed(self.margins); }
+    in property <bool> has-previous;
+    in property <bool> has-next;
+    private property <bool> presenting;
     in property <PlaybackInfo> info;
     in property <string> error;
+    in property <string> caption;
     in property <int> audio-count;
     in property <int> sub-count;
     callback control(PlayerAction,float);
@@ -114,10 +120,11 @@ export component MiniWindow inherits Window {
     private property <bool> awake: true;
     private property <bool> showing: awake || !info.playing || popup || bottom.has-hover || top.has-hover;
     private property <int> saved: 75;
+    private property <int> last-sub: 1;
     private property <bool> wide: self.width >= 610px;
     forward-focus: keys;
-    public function activate() { self.popup = false; keys.focus(); self.wake(); }
-    public function deactivate() { self.popup = false; idle.stop(); }
+    public function activate() { self.presenting = true; self.popup = false; keys.focus(); self.wake(); }
+    public function deactivate() { self.presenting = false; self.popup = false; idle.stop(); }
     function wake() { self.awake = true; idle.start(); idle.restart(); }
     function run(op:PlayerAction,v:float) {
         self.wake();
@@ -129,13 +136,17 @@ export component MiniWindow inherits Window {
         else { self.run(PlayerAction.volume,self.saved); }
     }
     function subtitles() {
-        if self.sub-count > 1 { self.run(PlayerAction.subtitles,self.info.subtitle > 0 ? 0 : 1); }
+        if self.sub-count > 1 {
+            if self.info.subtitle > 0 { self.last-sub = self.info.subtitle; }
+            self.run(PlayerAction.subtitles,self.info.subtitle > 0 ? 0 : min(self.last-sub,self.sub-count - 1));
+        }
     }
     idle := Timer {
         running: false; interval: 2200ms;
         triggered => { self.stop(); root.awake = false; }
     }
     keys := PlayerKeys {
+        active: root.presenting;
         info: root.info; audio-count: root.audio-count; sub-count: root.sub-count;
         command(op,v) => { root.run(op,v); }
         escape => { if root.popup { root.popup = false; } else { root.run(PlayerAction.pip,0); } }
@@ -153,11 +164,18 @@ export component MiniWindow inherits Window {
             text: root.error == "" ? "Открываем видео…" : root.error; width: parent.width - 56px;
             font-size: 14px; color: white; wrap: word-wrap; horizontal-alignment: center;
         }
+        if root.caption != "" && !root.info.ended: Caption {
+            line: root.caption; controls: root.showing;
+        }
         WindowMoveArea {
             TouchArea {
                 pointer-event(e) => { if e.kind == PointerEventKind.move { root.wake(); } }
                 clicked => { root.wake(); if root.popup { root.popup = false; } else { root.run(PlayerAction.toggle,0); } }
             }
+        }
+        if root.info.ended && root.frame.width > 0 && !root.popup: EndActions {
+            small: true; has-previous: root.has-previous; has-next: root.has-next;
+            command(op) => { root.run(op,0); }
         }
         Rectangle {
             opacity: root.showing ? 1 : 0; visible: self.opacity > 0;
@@ -222,7 +240,7 @@ export component MiniWindow inherits Window {
                         update(f) => { root.run(PlayerAction.volume,round(f*100)); }
                     }
                     Tool {
-                        x: parent.width - 128px; selected: root.popup || root.info.rate != 2;
+                        x: parent.width - 128px; selected: root.popup || root.info.rate != Speeds.normal;
                         label: "Скорость воспроизведения"; icon: @image-url("icons/speed.svg");
                         activate => { root.popup = !root.popup; root.wake(); }
                     }

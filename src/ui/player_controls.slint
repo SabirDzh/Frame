@@ -1,4 +1,11 @@
 import { Theme } from "common.slint";
+export global Speeds {
+    out property <[string]> labels: ["0,25×", "0,5×", "0,75×", "1×", "1,25×", "1,5×",
+        "1,75×", "2×", "2,25×", "2,5×", "2,75×", "3×"];
+    out property <int> normal: 3;
+    out property <int> last: labels.length - 1;
+}
+
 export enum PlayerAction { back, toggle, seek, skip, volume, speed, audio, subtitles, fullscreen, next, previous, autoplay, pip, step }
 
 export struct PlaybackInfo {

@@ -1,8 +1,9 @@
-import { PlayerAction, PlaybackInfo } from "player_controls.slint";
+import { PlayerAction, PlaybackInfo, Speeds } from "player_controls.slint";
 
 // The same shortcuts are available on the large and floating surfaces.
 // Accept the matching Russian key positions without changing text input.
 export component PlayerKeys inherits FocusScope {
+    in property <bool> active;
     in property <PlaybackInfo> info;
     in property <int> audio-count;
     in property <int> sub-count;
@@ -12,6 +13,7 @@ export component PlayerKeys inherits FocusScope {
     callback captions();
     callback zoom();
     key-pressed(e) => {
+        if !root.active { return reject; }
         if e.text == Key.Escape {
             if !e.repeat { root.escape(); }
         } else if e.text == Key.F11 || (e.modifiers.alt && e.text == Key.Return)
@@ -19,7 +21,7 @@ export component PlayerKeys inherits FocusScope {
                 ((!e.modifiers.meta && !e.modifiers.control && !e.modifiers.alt) || (e.modifiers.meta && e.modifiers.control))) {
             if !e.repeat { root.command(PlayerAction.fullscreen,0); }
         } else if e.text == Key.Backspace || (e.text == Key.LeftArrow && e.modifiers.alt)
-            || ((e.modifiers.control || e.modifiers.meta) && (e.text == "[" || e.text == "х" || e.text == "w" || e.text == "W" || e.text == "ц" || e.text == "Ц")) {
+            || ((e.modifiers.control || e.modifiers.meta) && (e.text == "[" || e.text == "х" || e.text == "Х" || e.text == "w" || e.text == "W" || e.text == "ц" || e.text == "Ц")) {
             if !e.repeat { root.command(PlayerAction.back,0); }
         } else if e.text == Key.LeftArrow || e.text == Key.RightArrow {
             root.command(PlayerAction.skip, (e.text == Key.LeftArrow ? -1 : 1) *
@@ -33,7 +35,7 @@ export component PlayerKeys inherits FocusScope {
         } else if e.text == "l" || e.text == "L" || e.text == "д" || e.text == "Д" {
             root.command(PlayerAction.skip,10);
         } else if e.text == ">" || e.text == "+" || e.text == "=" || e.text == "Ю" || (e.text == "." && e.modifiers.shift) {
-            root.command(PlayerAction.speed,min(root.info.rate+1,6));
+            root.command(PlayerAction.speed,min(root.info.rate+1,Speeds.last));
         } else if e.text == "<" || e.text == "-" || e.text == "Б" || (e.text == "," && e.modifiers.shift) {
             root.command(PlayerAction.speed,max(root.info.rate - 1,0));
         } else if e.text == "." || e.text == "ю" || e.text == "," || e.text == "б" {

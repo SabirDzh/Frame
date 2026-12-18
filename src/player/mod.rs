@@ -14,8 +14,10 @@ use std::{
 };
 use vlc_ffi as ffi;
 
-pub const RATES: [f32; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
-pub const NORMAL_RATE: i32 = 2;
+pub const RATES: [f32; 12] = [
+    0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0,
+];
+pub const NORMAL_RATE: i32 = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Track {
@@ -309,7 +311,9 @@ impl VlcPlayer {
         chapters
     }
     pub fn toggle_pause(&mut self) {
-        let pause = self.state() != State::Paused;
+        self.set_paused(self.state() != State::Paused);
+    }
+    pub fn set_paused(&mut self, pause: bool) {
         unsafe { (self.api.media_player_set_pause)(self.player, i32::from(pause)) }
     }
     pub fn next_frame(&mut self) {

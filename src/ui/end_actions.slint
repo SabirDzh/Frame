@@ -1,0 +1,47 @@
+import { PlayerAction, PlayerButton } from "player_controls.slint";
+
+component EndButton inherits PlayerButton {
+    in property <bool> primary;
+    in property <bool> small;
+    width: primary ? (small ? 56px : 84px) : (small ? 44px : 60px);
+    height: self.width;
+    border-radius: self.width / 2;
+    custom: true;
+    show-tip: self.usable && !small;
+    background: primary ? (self.hovered ? #e3e3e3 : white) :
+        self.usable && self.hovered ? #484848f8 : #101010e0;
+    border-width: primary ? 0px : 1px;
+    border-color: self.usable ? #ffffff44 : #ffffff14;
+    Image {
+        source: root.icon; width: root.width * 0.53; height: self.width;
+        colorize: root.primary ? #101010 : root.usable ? white : #727272;
+    }
+}
+
+export component EndActions inherits Rectangle {
+    in property <bool> has-previous;
+    in property <bool> has-next;
+    in property <bool> small: self.height < 330px;
+    callback command(PlayerAction);
+    background: #00000064;
+    Rectangle {
+        width: center.width + 2 * (before.width + gap);
+        height: center.height;
+        private property <length> gap: root.small ? 14px : 22px;
+        before := EndButton {
+            x: 0px; small: root.small; usable: root.has-previous;
+            name: "Предыдущее видео"; icon: @image-url("icons/previous.svg");
+            activate => { root.command(PlayerAction.previous); }
+        }
+        center := EndButton {
+            small: root.small; primary: true;
+            name: "Начать заново (Пробел)"; icon: @image-url("icons/replay.svg");
+            activate => { root.command(PlayerAction.toggle); }
+        }
+        EndButton {
+            x: parent.width - self.width; small: root.small; usable: root.has-next;
+            name: "Следующее видео"; icon: @image-url("icons/next.svg");
+            activate => { root.command(PlayerAction.next); }
+        }
+    }
+}

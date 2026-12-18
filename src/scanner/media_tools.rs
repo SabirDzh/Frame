@@ -196,6 +196,30 @@ fn check(start: Instant, timeout: Duration, cancel: &dyn Fn() -> bool) -> io::Re
     Ok(())
 }
 
+// A packet listing may exceed the capacity of an OS pipe. Drain stdout while
+// the parent enforces the same timeout and cancellation as thumbnail jobs.
+pub(super) fn subtitle_packets(
+    tools: &MediaTools,
+    video: &Path,
+    cancel: &dyn Fn() -> bool,
+) -> io::Result<Vec<u8>> {
+    tools.validate()?;
+    let mut probe = command(&tools.ffprobe);
+    probe.args(["-v", "error"]);
+    input(&mut probe, demuxer(video)?);
+    probe.args(["-select_streams","s","-show_packets","-show_data","-show_streams",
+        "-show_entries","stream=index,codec_name:stream_tags=language:packet=stream_index,pts_time,duration_time,data:format=start_time",
+        "-of","json"]).args([video]);
+    run_capped(
+        &mut probe,
+        "ffprobe",
+        24 * 1024 * 1024,
+        Instant::now(),
+        tools.timeout,
+        cancel,
+    )
+}
+
 fn run(
     cmd: &mut Command,
     tool: &str,
@@ -204,8 +228,26 @@ fn run(
     timeout: Duration,
     cancel: &dyn Fn() -> bool,
 ) -> io::Result<Vec<u8>> {
+    run_capped(
+        cmd,
+        tool,
+        if capture { 256 } else { 0 },
+        start,
+        timeout,
+        cancel,
+    )
+}
+
+fn run_capped(
+    cmd: &mut Command,
+    tool: &str,
+    limit: usize,
+    start: Instant,
+    timeout: Duration,
+    cancel: &dyn Fn() -> bool,
+) -> io::Result<Vec<u8>> {
     check(start, timeout, cancel)?;
-    cmd.stdout(if capture {
+    cmd.stdout(if limit > 0 {
         Stdio::piped()
     } else {
         Stdio::null()
@@ -213,6 +255,26 @@ fn run(
     let mut child = cmd
         .spawn()
         .map_err(|error| io::Error::other(LaunchError(format!("{tool}: {error}"))))?;
+    let reader = if limit > 256 {
+        let stream = child.stdout.take().unwrap();
+        Some(
+            thread::Builder::new()
+                .spawn(move || {
+                    let mut result = Vec::new();
+                    stream.take(limit as u64 + 1).read_to_end(&mut result)?;
+                    if result.len() > limit {
+                        return Err(io::Error::other("Subtitle limit"));
+                    }
+                    Ok(result)
+                })
+                .inspect_err(|_| {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                })?,
+        )
+    } else {
+        None
+    };
     // Short local probes often finish before one 15 ms poll. Back off for
     // longer decodes while retaining the same cancellation latency and deadline.
     let mut poll_ms = 4;
@@ -233,10 +295,17 @@ fn run(
             }
         }
     };
+    let captured = reader
+        .map(|reader| {
+            reader
+                .join()
+                .map_err(|_| io::Error::other("Reading subtitles failed"))?
+        })
+        .transpose()?;
     if !status.success() {
         return Err(io::Error::other(format!("{tool}: {status}")));
     }
-    let mut result = Vec::new();
+    let mut result = captured.unwrap_or_default();
     if let Some(stream) = child.stdout.take() {
         stream.take(256).read_to_end(&mut result)?;
     }

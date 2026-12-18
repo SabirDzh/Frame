@@ -9,7 +9,7 @@ mod package;
 mod transport;
 #[cfg(windows)]
 #[path = "updates/winhttp.rs"]
-mod winhttp;
+pub(crate) mod winhttp;
 use std::io;
 use std::sync::{
     Arc, Mutex,

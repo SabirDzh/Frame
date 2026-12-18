@@ -1,5 +1,6 @@
 mod exclusions;
 pub mod media_tools;
+pub mod subtitles;
 pub mod worker;
 
 use crate::{

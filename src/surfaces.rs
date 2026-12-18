@@ -48,8 +48,11 @@ impl Fullscreen {
 
 fn update(app: &AppWindow, mini: &MiniWindow) {
     mini.set_frame(app.get_player_frame());
+    mini.set_caption(app.get_caption());
     mini.set_backdrop(app.get_player_backdrop());
     mini.set_info(app.get_playback());
+    mini.set_has_previous(app.get_has_previous());
+    mini.set_has_next(app.get_has_next());
     mini.set_error(app.get_player_error());
     mini.set_audio_count(app.get_audio_tracks().row_count() as i32);
     mini.set_sub_count(app.get_subtitle_tracks().row_count() as i32);
@@ -97,7 +100,7 @@ fn detach(app: &AppWindow, mini: &MiniWindow) {
 
 // Handle media keys that are delivered to the focused window by the OS.
 // Regular shortcuts use PlayerKeys and never consume text in the search bar.
-fn media_keys(window: &slint::Window, app: &AppWindow) {
+fn media_keys(window: &slint::Window, app: &AppWindow, mini: bool) {
     let weak = app.as_weak();
     window.on_winit_window_event(move |_, event| {
         let WindowEvent::KeyboardInput { event, .. } = event else {
@@ -109,7 +112,12 @@ fn media_keys(window: &slint::Window, app: &AppWindow) {
         let Some(app) = weak.upgrade() else {
             return EventResult::Propagate;
         };
-        if !app.get_in_player() || event.state != ElementState::Pressed || event.repeat {
+        if !app.get_in_player()
+            || app.get_translating()
+            || app.get_pip() != mini
+            || event.state != ElementState::Pressed
+            || event.repeat
+        {
             return EventResult::Propagate;
         }
         let action = match key {
@@ -195,6 +203,6 @@ pub fn bind(app: &AppWindow, mini: &MiniWindow, tx: Sender<Request>) {
         }
         CloseRequestResponse::HideWindow
     });
-    media_keys(app.window(), app);
-    media_keys(mini.window(), app);
+    media_keys(app.window(), app, false);
+    media_keys(mini.window(), app, true);
 }

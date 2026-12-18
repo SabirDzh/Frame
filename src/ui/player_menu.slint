@@ -1,9 +1,9 @@
 import { Theme } from "common.slint";
 import { Scrollbar } from "scrollbar.slint";
 import { ListView } from "std-widgets.slint";
-import { PlayerAction, PlaybackInfo, Cue } from "player_controls.slint";
+import { PlayerAction, PlaybackInfo, Cue, Speeds } from "player_controls.slint";
 
-export enum Page { closed, settings, speed, audio, subtitles, chapters }
+export enum Page { closed, settings, speed, audio, subtitles, chapters, translate }
 
 component Setting inherits Rectangle {
     in property <image> icon;
@@ -45,7 +45,7 @@ export component PlayerMenu inherits Rectangle {
     in property <[Cue]> chapters;
     in property <length> available-height;
     callback action(PlayerAction, float);
-    private property <[string]> rates: ["0,5×","0,75×","Обычная","1,25×","1,5×","1,75×","2×"];
+    private property <[string]> rates: Speeds.labels;
     private property <[string]> choices: page == Page.speed ? rates : page == Page.audio ? audio-tracks : subtitle-tracks;
     private property <int> selected: page == Page.speed ? info.rate : page == Page.audio ? info.audio :
         page == Page.chapters ? info.chapter : info.subtitle;
@@ -56,7 +56,7 @@ export component PlayerMenu inherits Rectangle {
         page == Page.audio ? "Звуковая дорожка" : "Субтитры";
     background: Theme.popup; border-radius: 12px; clip: true;
     width: overview ? 562px : 400px;
-    height: min(available-height, overview ? 160px : 60px + 44px * count);
+    height: min(available-height, overview ? 208px : 60px + 44px * count);
     TouchArea {}
     if root.overview: VerticalLayout {
         padding: 8px; spacing: 0px;
@@ -75,8 +75,12 @@ export component PlayerMenu inherits Rectangle {
             activate => { root.page = Page.subtitles; }
         }
         Setting {
+            label: "Перевод субтитров"; icon: @image-url("icons/translate.svg");
+            value: "Яндекс"; activate => { root.page = Page.translate; }
+        }
+        Setting {
             label: "Скорость воспроизведения"; icon: @image-url("icons/speed.svg");
-            value: root.rates[root.info.rate];
+            value: root.info.rate == Speeds.normal ? "Обычная" : root.rates[root.info.rate];
             activate => { root.page = Page.speed; }
         }
     }

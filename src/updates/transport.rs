@@ -1,4 +1,4 @@
-//! The only entry points to the network. A release supplies an asset ID,
+//! GitHub update transport. A release supplies an asset ID,
 //! never a URL, a filename on disk or arguments for an installer.
 use super::{Asset, HOST, MAX_BYTES, RELEASE_PATH};
 use std::io;

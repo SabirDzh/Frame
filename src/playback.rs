@@ -1,8 +1,9 @@
 //! Runs on the library thread. SQLite and the LibVLC control API never run on
 //! the GUI thread or on a VLC callback thread.
 use super::{
-    AppWindow, PlaybackInfo, PlayerAction,
+    AppWindow, PlaybackInfo, PlayerAction, Request,
     timeline::{self, Previews, clock},
+    translation,
 };
 use local_video_library::{
     db::{Db, SavedLibraryRoot},
@@ -29,14 +30,16 @@ pub struct Playback {
     // Do not change the system volume or store it on disk.
     volume: Option<i32>,
     current: Option<Item>,
-    frame_queued: Arc<AtomicBool>,
     backdrop: crate::backdrop::Backdrop,
     visible: bool,
-    manual_next_only: bool,
+    autoplay: bool,
+    translation: translation::Session,
+    serial: u64,
 }
 
 struct Item {
     id: i64,
+    relative: String,
     next: Option<i64>,
     last_save: Instant,
     opened: Instant,
@@ -51,6 +54,8 @@ struct Item {
     previews: Previews,
     position: i64,
     seek_started: Option<Instant>,
+    // A delayed UI callback for the previous file must never gate the first frame of a replay.
+    frame_queued: Arc<AtomicBool>,
     received_frame: bool,
     pending_volume: bool,
     paused: bool,
@@ -95,6 +100,10 @@ fn send(ui: &Weak<AppWindow>, f: impl FnOnce(AppWindow) + Send + 'static) {
 }
 
 fn clear_picture(w: &AppWindow) {
+    w.set_caption(Default::default());
+    w.set_sources(Default::default());
+    w.set_translation_busy(false);
+    w.set_translation_status(Default::default());
     w.set_has_frame(false);
     w.set_player_frame(Image::default());
     w.set_player_backdrop(Image::default());
@@ -109,6 +118,38 @@ impl Playback {
         if let Some(pixels) = self.backdrop.set_visible(needed) {
             send(ui, move |w| w.set_player_backdrop(Image::from_rgb8(pixels)));
         }
+    }
+
+    pub fn catalog_anchor(&self, serial: u64) -> Option<i64> {
+        self.current
+            .as_ref()
+            .filter(|_| self.serial == serial)
+            .map(|item| item.id)
+    }
+
+    pub fn choose_following(&mut self, db: &Db, serial: u64, id: i64) -> Result<Advance> {
+        if self.catalog_anchor(serial).is_none() {
+            return Ok(Advance::Stay);
+        }
+        self.save(db)?;
+        Ok(Advance::Play(id, None))
+    }
+
+    pub fn translate(
+        &mut self,
+        event: translation::Event,
+        root: Option<&SavedLibraryRoot>,
+        ui: &Weak<AppWindow>,
+        tx: std::sync::mpsc::Sender<Request>,
+    ) {
+        let (Some(item), Some(p)) = (&mut self.current, &mut self.engine) else {
+            return;
+        };
+        self.translation
+            .handle(event, p, ui, tx, root, &item.relative);
+        item.changed = Instant::now();
+        item.last_info = None;
+        item.last_track_read = None;
     }
 
     pub fn ticking(&self) -> bool {
@@ -126,12 +167,23 @@ impl Playback {
         id: i64,
         restart: Option<i64>,
     ) -> Result<()> {
+        if restart.is_none() || self.current.as_ref().is_none_or(|item| item.id != id) {
+            self.translation = Default::default();
+        }
         self.visible = true;
         self.backdrop.clear_picture();
         let video = db
             .video_card(id)?
             .ok_or_else(|| io::Error::other("Нет записи видео"))?;
         let next = db.next_video_in_folder(id)?;
+        let previous = db.previous_video_in_folder(id)?;
+        let count = if next.is_some() {
+            db.following_count(id)?
+        } else {
+            0
+        };
+        self.serial = self.serial.wrapping_add(1);
+        let serial = self.serial;
         let title = video.title;
         let previews = Previews::default();
         let preview_reader = previews.clone();
@@ -141,6 +193,8 @@ impl Playback {
             w.set_chapters(Default::default());
             w.set_player_title(title.into());
             w.set_has_next(next.is_some());
+            w.set_has_previous(previous.is_some());
+            crate::cards::Cards::with_following(&w, |m| m.reset(serial, count));
             w.set_player_error("".into());
             clear_picture(&w);
             w.set_audio_tracks(Default::default());
@@ -179,6 +233,7 @@ impl Playback {
         let now = Instant::now();
         self.current = Some(Item {
             id,
+            relative: video.rel_path,
             next,
             position,
             seek_started: (position > 0).then_some(now),
@@ -193,6 +248,7 @@ impl Playback {
             chapters_read: false,
             length: video.duration_ms.unwrap_or_default(),
             previews,
+            frame_queued: Arc::default(),
             received_frame: false,
             pending_volume: self.volume.is_some(),
             paused: false,
@@ -219,7 +275,7 @@ impl Playback {
 
     pub fn command(&mut self, db: &Db, op: PlayerAction, value: f32) -> Result<Advance> {
         if op == PlayerAction::Autoplay {
-            self.manual_next_only = value == 0.;
+            self.autoplay = value != 0.;
             return Ok(Advance::Stay);
         }
         let (Some(item), Some(engine)) = (&mut self.current, &mut self.engine) else {
@@ -303,7 +359,8 @@ impl Playback {
             }
             PlayerAction::Subtitles => {
                 if let Some(t) = item.subtitles.get(value as usize) {
-                    engine.set_subtitle_track(t.id);
+                    self.translation.active = t.id == translation::TRANSLATED;
+                    engine.set_subtitle_track(if self.translation.active { -1 } else { t.id });
                 }
             }
             PlayerAction::Back
@@ -325,7 +382,7 @@ impl Playback {
             return Err(io::Error::other("Не удалось декодировать видео").into());
         }
         // Never allow an unbounded queue of decoded buffers if Slint is busy.
-        if !self.frame_queued.load(Ordering::Acquire)
+        if !item.frame_queued.load(Ordering::Acquire)
             && let Some(frame) = p.take_frame()
         {
             if !item.received_frame {
@@ -338,7 +395,7 @@ impl Playback {
                 item.previews.remember(&frame, item.position, item.length);
             }
             let backdrop = self.backdrop.for_frame(&frame);
-            let queued = self.frame_queued.clone();
+            let queued = item.frame_queued.clone();
             queued.store(true, Ordering::Release);
             send(ui, move |w| {
                 if let Some(pixels) = backdrop {
@@ -354,7 +411,7 @@ impl Playback {
                 return Err(io::Error::other("Нет видеокадров").into());
             }
             db.clear_position(item.id)?;
-            if let Some(id) = item.next.filter(|_| !self.manual_next_only) {
+            if let Some(id) = item.next.filter(|_| self.autoplay) {
                 self.current = None;
                 return Ok(Advance::Play(id, None));
             }
@@ -366,6 +423,7 @@ impl Playback {
             item.position = item.length;
             let length = item.length;
             send(ui, move |w| {
+                w.set_caption(Default::default());
                 let mut info = w.get_playback();
                 info.ended = true;
                 info.playing = false;
@@ -415,7 +473,13 @@ impl Playback {
         {
             item.last_track_read = Some(Instant::now());
             let audio = p.audio_tracks();
-            let subtitles = p.subtitle_tracks();
+            let mut subtitles = p.subtitle_tracks();
+            if let Some(track) = self.translation.choice() {
+                if self.translation.active && p.subtitle_track() >= 0 {
+                    p.set_subtitle_track(-1);
+                }
+                subtitles.push(track);
+            }
             if audio != item.audio || subtitles != item.subtitles {
                 item.audio = audio;
                 item.subtitles = subtitles;
@@ -462,13 +526,24 @@ impl Playback {
             .position(|v| (*v - p.rate()).abs() < 0.01)
             .map_or(NORMAL_RATE, |i| i as i32);
         let audio = index(&item.audio, p.audio_track());
-        let subtitle = index(&item.subtitles, p.subtitle_track());
+        let subtitle = index(
+            &item.subtitles,
+            if self.translation.active {
+                translation::TRANSLATED
+            } else {
+                p.subtitle_track()
+            },
+        );
+        let caption = self.translation.caption(item.position).to_owned();
         let position = item.position;
         let chapter = item
             .chapter_starts
             .partition_point(|start| *start <= position) as i32
             - 1;
         send(ui, move |w| {
+            if w.get_caption().as_str() != caption {
+                w.set_caption(caption.into());
+            }
             w.set_playback(PlaybackInfo {
                 elapsed: clock(position).into(),
                 duration: clock(length).into(),
@@ -504,6 +579,9 @@ impl Playback {
                 "Не удалось открыть видео. Проверьте файл и подключение диска.".into(),
             );
             w.set_has_next(false);
+            w.set_has_previous(false);
+            w.set_playback(Default::default());
+            crate::cards::Cards::with_following(&w, |m| m.reset(0, 0));
             clear_picture(&w);
             w.invoke_show_player();
         });
@@ -513,6 +591,7 @@ impl Playback {
         let saved = self.save(db);
         self.current = None;
         self.backdrop.clear_picture();
+        self.translation = Default::default();
         self.engine.take();
         self.visible = false;
         if let Some(worker) = worker {
@@ -535,6 +614,7 @@ impl Playback {
             w.on_preview(|_| Image::default());
             w.set_chapters(Default::default());
             clear_picture(&w);
+            crate::cards::Cards::with_following(&w, |m| m.reset(0, 0));
             w.invoke_hide_player();
         });
         result
@@ -568,6 +648,7 @@ mod tests {
         let db = Db::open(&temp.path().join("test.db")).unwrap();
         let root = volume::save_root(&dir).unwrap();
         let id = db.upsert_scanned_file("1.mp4", 8, 0).unwrap();
+        let next = db.upsert_scanned_file("2.mp4", 8, 0).unwrap();
         db.save_position(id, 6250).unwrap();
         let ui = Weak::<AppWindow>::default();
         let mut playback = Playback {
@@ -592,7 +673,82 @@ mod tests {
         assert!(
             matches!(playback.command(&db,PlayerAction::Seek,0.5).unwrap(),Advance::Play(video,Some(pos)) if video==id && (3800..=4200).contains(&pos))
         );
+        assert!(matches!(
+            playback.command(&db, PlayerAction::Previous, 0.).unwrap(),
+            Advance::Stay
+        ));
+        assert!(
+            matches!(playback.command(&db,PlayerAction::Next,0.).unwrap(),Advance::Play(video,None) if video==next)
+        );
         playback.close(&db, None, &ui).unwrap();
         assert_eq!(db.position(id).unwrap(), None);
+    }
+
+    #[test]
+    fn replay_reopens_the_same_file_and_explicit_autoplay_can_advance() {
+        let temp = common::Temp::new();
+        let db = Db::open(&temp.path().join("test.db")).unwrap();
+        let dir = temp.path().join("Кино");
+        fs::create_dir(&dir).unwrap();
+        fs::write(
+            dir.join("1.mp4"),
+            include_bytes!("../tests/fixtures/tones.mp4"),
+        )
+        .unwrap();
+        let root = volume::save_root(&dir).unwrap();
+        let id = db.upsert_scanned_file("1.mp4", 8, 0).unwrap();
+        let next = db.upsert_scanned_file("2.mp4", 8, 0).unwrap();
+        let ui = Weak::<AppWindow>::default();
+        let mut playback = Playback {
+            volume: Some(0),
+            ..Default::default()
+        };
+        playback
+            .open(&db, Some(&root), None, &ui, id, Some(6300))
+            .unwrap();
+        let start = Instant::now();
+        while playback.ticking() {
+            assert!(start.elapsed() < Duration::from_secs(12));
+            assert!(matches!(playback.tick(&db, &ui).unwrap(), Advance::Stay));
+            thread::sleep(Duration::from_millis(12));
+        }
+        let old_serial = playback.serial;
+        let Advance::Play(video, position) =
+            playback.command(&db, PlayerAction::Toggle, 0.).unwrap()
+        else {
+            panic!("No replay")
+        };
+        playback
+            .open(&db, Some(&root), None, &ui, video, position)
+            .unwrap();
+        assert!(playback.catalog_anchor(old_serial).is_none());
+        assert!(matches!(
+            playback.choose_following(&db, old_serial, next).unwrap(),
+            Advance::Stay
+        ));
+        let start = Instant::now();
+        loop {
+            assert!(start.elapsed() < Duration::from_secs(12));
+            assert!(matches!(playback.tick(&db, &ui).unwrap(), Advance::Stay));
+            let item = playback.current.as_ref().unwrap();
+            if item.received_frame && item.position > 0 {
+                assert!(item.id == id && !item.ended && item.position < 4000);
+                break;
+            }
+            thread::sleep(Duration::from_millis(12));
+        }
+        playback.command(&db, PlayerAction::Autoplay, 1.).unwrap();
+        playback.command(&db, PlayerAction::Seek, 0.82).unwrap();
+        let start = Instant::now();
+        loop {
+            assert!(start.elapsed() < Duration::from_secs(12));
+            match playback.tick(&db, &ui).unwrap() {
+                Advance::Play(other, None) if other == next => break,
+                Advance::Stay => thread::sleep(Duration::from_millis(12)),
+                _ => panic!("Incorrect autoplay target"),
+            }
+        }
+        assert_eq!(db.position(id).unwrap(), None);
+        playback.close(&db, None, &ui).unwrap();
     }
 }

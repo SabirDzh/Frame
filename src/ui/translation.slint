@@ -1,0 +1,136 @@
+import { Theme, Action } from "common.slint";
+
+export component Caption inherits Rectangle {
+    in property <string> line;
+    in property <bool> controls;
+    Rectangle {
+        width: min(parent.width * 0.88, words.preferred-width + 28px);
+        height: words.preferred-height + 10px;
+        y: parent.height - self.height - (root.controls ? 89px : parent.height * 0.065);
+        border-radius: 6px; background: #000000ce;
+        words := Text {
+            text: root.line; width: parent.width - 24px;
+            wrap: word-wrap; overflow: elide; max-lines: 3;
+            horizontal-alignment: center; color: white;
+            font-weight: 550; font-size: clamp(root.height * 0.039, 16px, 42px);
+        }
+    }
+}
+
+component Field inherits Rectangle {
+    in-out property <string> value <=> editor.text;
+    in property <bool> secret;
+    in property <string> hint;
+    callback cancel();
+    height: 40px; border-radius: 10px;
+    background: Theme.bg;
+    border-width: 1px; border-color: editor.has-focus ? Theme.accent : Theme.line;
+    clip: true;
+    if root.value == "": Text {
+        x: 13px; font-size: 14px; color: Theme.faint; text: root.hint;
+    }
+    editor := TextInput {
+        single-line: true; color: Theme.fg; font-size: 14px;
+        height: parent.height; vertical-alignment: center;
+        x: 13px; width: parent.width - 26px;
+        input-type: root.secret ? password : text;
+        selection-background-color: Theme.focus;
+        accessible-label: root.hint;
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.cancel(); return accept; }
+            return reject;
+        }
+    }
+}
+
+export component TranslationPanel inherits Rectangle {
+    in property <[string]> sources;
+    in property <string> status;
+    in property <bool> busy;
+    callback submit(int,string,string);
+    callback cancel();
+    private property <int> selected;
+    private property <bool> valid: !busy && selected < sources.length && language.value != "" && api.value != "";
+    function start() {
+        if root.valid {
+            root.submit(root.selected, language.value, api.value);
+            api.value = "";
+        }
+    }
+
+    background: Theme.overlay;
+    init => { focus-trap.focus(); }
+    focus-trap := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.cancel(); }
+            return accept;
+        }
+    }
+    TouchArea {
+        clicked => { root.cancel(); }
+        scroll-event(e) => { return accept; }
+    }
+    Rectangle {
+        width: 512px; height: 410px; border-radius: 20px;
+        background: Theme.panel; border-color: Theme.line; border-width: 1px;
+        TouchArea {}
+        Text {
+            x: 24px; y: 22px; text: "Перевод субтитров";
+            font-size: 21px; font-weight: 650; color: Theme.fg;
+        }
+        Text {
+            x: 24px; y: 56px; width: parent.width - 44px;
+            text: "Яндекс получит только текст выбранной дорожки. Перевод может быть платным. Ключ не сохраняется.";
+            font-size: 14px; wrap: word-wrap; color: Theme.muted;
+        }
+        Text { x: 24px; y: 111px; text: "Исходная дорожка"; font-size: 13px; color: Theme.muted; }
+        Rectangle {
+            x: 24px; y: 134px; width: parent.width - 48px; height: 40px;
+            private property <bool> changeable: root.sources.length > 1 && !root.busy;
+            background: hit.has-hover && changeable ? Theme.pressed : Theme.hover;
+            border-radius: 10px;
+            Text {
+                x: 13px; width: parent.width - 65px; font-size: 14px; overflow: elide;
+                text: root.selected < root.sources.length ? root.sources[root.selected] : root.busy ? "Поиск…" : "Нет дорожек";
+                color: Theme.fg;
+            }
+            if self.changeable: Image {
+                x: parent.width - 34px; source: @image-url("icons/chevron.svg"); width: 18px; height: 18px;
+            }
+            hit := TouchArea {
+                enabled: parent.changeable; mouse-cursor: pointer;
+                clicked => { root.selected = mod(root.selected + 1,root.sources.length); }
+            }
+        }
+        Text { x: 24px; y: 190px; text: "Язык перевода · выберите или введите код"; font-size: 13px; color: Theme.muted; }
+        language := Field {
+            x: 24px; y: 212px; width: 92px; value: "ru"; hint: "Код";
+            cancel => { root.cancel(); }
+        }
+        for code[i] in ["ru","en","de","fr","es","zh"]: Rectangle {
+            x: 128px + i * 61px; y: 215px; width: 55px; height: 34px; border-radius: 17px;
+            private property <bool> selected: language.value == code;
+            background: selected ? Theme.fg : chip.has-hover ? Theme.pressed : Theme.hover;
+            Text { text: code; font-size: 14px; font-weight: 600; color: parent.selected ? Theme.bg : Theme.fg; }
+            chip := TouchArea { mouse-cursor: pointer; clicked => { language.value = code; } }
+        }
+        api := Field {
+            x: 24px; y: 268px; width: parent.width - 48px; secret: true;
+            hint: "API-ключ сервисного аккаунта Яндекса";
+            cancel => { root.cancel(); }
+        }
+        Text {
+            x: 24px; y: 310px; width: parent.width - 44px; height: 36px;
+            vertical-alignment: center; color: Theme.muted; text: root.status; font-size: 13px; wrap: word-wrap;
+        }
+        Action {
+            x: 216px; y: 350px; width: 118px; has-icon: false; label: "Отмена";
+            activated => { root.cancel(); }
+        }
+        Action {
+            x: 344px; y: 350px; width: 144px; primary: true; has-icon: false;
+            label: "Перевести"; usable: root.valid;
+            activated => { root.start(); }
+        }
+    }
+}

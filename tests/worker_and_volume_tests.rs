@@ -85,6 +85,46 @@ fn tools() -> MediaTools {
     tools
 }
 
+#[test]
+fn text_tracks_probe_two_languages_and_local_timing_without_source_changes() {
+    let dir = Temp::new();
+    let video = include_bytes!("fixtures/words.mkv");
+    let file = dir.path().join("Закат.mkv");
+    fs::write(&file, video).unwrap();
+    fs::write(
+        dir.path().join("Закат.srt"),
+        "1\n00:00:01,100 --> 00:00:02,800\n<i>ONE</i>\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("Закат.vtt"),
+        "WEBVTT\n\n00:01.200 --> 00:04.000\nTWO\n",
+    )
+    .unwrap();
+    let tracks =
+        local_video_library::scanner::subtitles::read(&tools(), dir.path(), "Закат.mkv", &|| false)
+            .unwrap();
+    assert_eq!(tracks.len(), 4);
+    assert_eq!(tracks[0].cues[0].text, "ONE");
+    assert_eq!(tracks[1].cues[0].start, 1200);
+    assert!(tracks[2].label.contains("rus") && tracks[3].label.contains("eng"));
+    assert_eq!(tracks[2].cues.len(), 3);
+    assert_eq!(tracks[2].cues[0].text, "Солнце садится за лесом.");
+    assert_eq!(tracks[3].cues[1].text, "Birds fly over the lake.");
+    assert_eq!(
+        (tracks[3].cues[1].start, tracks[3].cues[1].end),
+        (9050, 19000)
+    );
+    assert_eq!(fs::read(file).unwrap(), video);
+    // A linked document must not be offered for upload as an adjacent SRT.
+    fs::hard_link(dir.path().join("Закат.srt"), dir.path().join("чужой.txt")).unwrap();
+    let safe =
+        local_video_library::scanner::subtitles::read(&tools(), dir.path(), "Закат.mkv", &|| false)
+            .unwrap();
+    assert_eq!(safe.len(), 3);
+    assert!(safe.iter().all(|t| !t.label.contains("SRT")));
+}
+
 fn new_library(tmp: &Temp) -> (PathBuf, AppPaths, Db) {
     let source = tmp.path().join("Видео");
     let data = tmp.path().join("LocalVideoLibrary");
@@ -844,7 +884,11 @@ fn libvlc_local_video_long_unicode_path_pause_seek_end_and_read_only() {
         );
         thread::sleep(Duration::from_millis(15));
     }
-    assert!(player.set_rate(1.5));
+    for rate in [0.25, 1.0, 2.25, 2.5, 2.75, 3.0, 1.5] {
+        assert!(player.set_rate(rate));
+        assert!((player.rate() - rate).abs() < 0.01);
+    }
+    assert!(!player.set_rate(0.0));
     assert!(!player.set_rate(10.));
     assert!(!player.set_audio_track(100_000));
     assert!(!player.set_subtitle_track(100_000));

@@ -73,7 +73,7 @@ export component AppWindow inherits Window {
     private property <bool> nested: section == 1 && directory != "";
     private property <bool> warning: offline || problem != "";
     changed warning => { if root.warning { root.sorting = false; } }
-    changed loading => { if root.loading { root.sorting = false; if !root.installing { root.updates-open = false; } surface.focus(); } }
+    changed loading => { if root.loading && !root.watching { root.sorting = false; if !root.installing { root.updates-open = false; } surface.focus(); } }
     private property <length> margin: self.width >= 1000px ? 34px : 24px;
     private property <length> body-width: self.width - 2*margin;
     callback query(int, string, string, bool);
@@ -98,10 +98,22 @@ export component AppWindow inherits Window {
     in property <image> player-backdrop;
     in property <bool> has-frame;
     in property <bool> has-next;
+    in property <bool> has-previous;
+    in property <[VideoData]> following;
+    callback play-following(string);
     in property <[Cue]> chapters;
     pure callback preview(float) -> image;
     in property <[string]> audio-tracks;
     in property <[string]> subtitle-tracks;
+    in property <[string]> sources;
+    in property <string> translation-status;
+    in property <bool> translation-busy;
+    in property <string> caption;
+    out property <bool> translating: player.translating;
+    callback inspect-captions();
+    callback translate-captions(int,string,string);
+    callback cancel-translation();
+    public function translation-done() { player.finish-translation(); }
     in-out property <bool> in-player;
     in-out property <bool> pip;
     private property <bool> watching: in-player && !pip;
@@ -172,6 +184,7 @@ export component AppWindow inherits Window {
     }
     surface := FocusScope {
         key-pressed(event) => {
+            if root.watching { return reject; }
             if event.text == Key.Escape {
                 if root.installing { return accept; }
                 root.updates-open = false;
@@ -448,11 +461,19 @@ export component AppWindow inherits Window {
         title-inset: root.title-height;
         info: root.playback; video-title: root.player-title;
         frame: root.player-frame; backdrop: root.player-backdrop; has-frame: root.has-frame;
+        following: root.following;
+        play-following(key) => { root.play-following(key); }
+        has-previous: root.has-previous;
         has-next: root.has-next; full: root.full-screen;
         chapters: root.chapters;
         preview(f) => { return root.preview(f); }
         audio-tracks: root.audio-tracks; subtitle-tracks: root.subtitle-tracks;
         error: root.player-error;
+        sources: root.sources; caption: root.caption;
+        translation-status: root.translation-status; translation-busy: root.translation-busy;
+        inspect-captions => { root.inspect-captions(); }
+        translate-captions(index,lang,key) => {root.translate-captions(index,lang,key);}
+        cancel-translation => { root.cancel-translation(); }
         action(op,value) => { root.control(op,value); }
     }
     if root.windows-controls && !root.full-screen: WindowControls {

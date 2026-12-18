@@ -1,4 +1,4 @@
-//! Synchronous WinHTTP, used only on the release/update worker.
+//! Synchronous WinHTTP for background workers. Redirects and credentials are disabled.
 use super::{RELEASE_PATH, USER_AGENT, transport::Response};
 use std::ffi::c_void;
 use std::io;
@@ -90,12 +90,44 @@ fn wide(text: &str) -> Vec<u16> {
 pub(super) fn get(
     host: &str,
     path: &str,
-    _limit: usize,
+    limit: usize,
+    sink: &mut dyn FnMut(&[u8]) -> io::Result<()>,
+) -> io::Result<Response> {
+    request(host, path, limit, None, sink)
+}
+
+pub(crate) fn translate(key: &str, body: &[u8]) -> io::Result<(u32, Vec<u8>)> {
+    let mut result = Vec::new();
+    let response = request(
+        "translate.api.cloud.yandex.net",
+        "/translate/v2/translate",
+        1024 * 1024,
+        Some((key, body)),
+        &mut |block| {
+            result.extend_from_slice(block);
+            Ok(())
+        },
+    )?;
+    Ok((response.status, result))
+}
+
+fn request(
+    host: &str,
+    path: &str,
+    limit: usize,
+    post: Option<(&str, &[u8])>,
     sink: &mut dyn FnMut(&[u8]) -> io::Result<()>,
 ) -> io::Result<Response> {
     let bad = || io::Error::other("WinHTTP request failed");
     let meta = path == RELEASE_PATH;
-    let deadline = Instant::now() + Duration::from_secs(if meta { 10 } else { 300 });
+    let deadline = Instant::now()
+        + Duration::from_secs(if meta {
+            10
+        } else if post.is_some() {
+            25
+        } else {
+            300
+        });
     // SAFETY: all calls are synchronous. Each input string is NUL-terminated
     // and lives through the call. Output sizes below are in bytes.
     unsafe {
@@ -108,7 +140,7 @@ pub(super) fn get(
             Handle::take(WinHttpConnect(session.0, wide(host).as_ptr(), 443, 0)).ok_or_else(bad)?;
         let request = Handle::take(WinHttpOpenRequest(
             connection.0,
-            wide("GET").as_ptr(),
+            wide(if post.is_some() { "POST" } else { "GET" }).as_ptr(),
             wide(path).as_ptr(),
             null(),
             null(),
@@ -119,11 +151,17 @@ pub(super) fn get(
         let mut disabled =
             WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_AUTHENTICATION;
         let mut size = size_of::<u32>() as u32;
-        let headers = wide(if meta {
-            "Accept: application/vnd.github+json\r\n"
+        let mut payload = post.map_or_else(Vec::new, |(_, body)| body.to_vec());
+        let n = u32::try_from(payload.len()).map_err(|_| bad())?;
+        let headers = if let Some((key, _)) = post {
+            wide(&format!(
+                "Content-Type: application/json\r\nAuthorization: Api-Key {key}\r\n"
+            ))
+        } else if meta {
+            wide("Accept: application/vnd.github+json\r\n")
         } else {
-            "Accept: application/octet-stream\r\n"
-        });
+            wide("Accept: application/octet-stream\r\n")
+        };
         if WinHttpSetOption(
             request.0,
             WINHTTP_OPTION_DISABLE_FEATURE,
@@ -134,9 +172,13 @@ pub(super) fn get(
                 request.0,
                 headers.as_ptr(),
                 (headers.len() - 1) as u32,
-                null_mut(),
-                0,
-                0,
+                if n == 0 {
+                    null_mut()
+                } else {
+                    payload.as_mut_ptr().cast()
+                },
+                n,
+                n,
                 0,
             ) == 0
             || WinHttpReceiveResponse(request.0, null_mut()) == 0
@@ -178,6 +220,7 @@ pub(super) fn get(
             };
             return Ok(Response { status, location });
         }
+        let mut left = limit;
         let mut buffer = [0u8; 65536];
         loop {
             let mut count = 0u32;
@@ -194,6 +237,7 @@ pub(super) fn get(
             if count == 0 {
                 break;
             }
+            left = left.checked_sub(count as usize).ok_or_else(bad)?;
             sink(&buffer[..count as usize])?;
         }
         Ok(Response {

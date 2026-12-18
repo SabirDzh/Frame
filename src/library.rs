@@ -442,6 +442,36 @@ impl Library {
             {
                 Advance::Play(id, None)
             }
+            Some(Request::Translation(event)) => {
+                playback.translate(event, self.root.as_ref(), &self.ui, self.tx.clone());
+                Advance::Stay
+            }
+            Some(Request::PlayFollowing(serial, id)) => {
+                playback.choose_following(&self.db, serial, id)?
+            }
+            Some(Request::FollowingPage(serial, start)) => {
+                if let Some(anchor) = playback.catalog_anchor(serial) {
+                    let label = self.label();
+                    let rows = self.db.following_page(anchor, start, super::cards::PAGE)?;
+                    self.send(move |w| {
+                        Cards::with_following(&w, |m| m.insert(serial, start, rows, &label))
+                    });
+                }
+                Advance::Stay
+            }
+            Some(Request::FollowingPreview(serial, id, name)) => {
+                if playback.catalog_anchor(serial).is_some() {
+                    let pixels = self
+                        .paths
+                        .preview_bytes(id, &name)
+                        .and_then(|bytes| Image::load_from_data(&bytes, Some("jpg")).ok())
+                        .and_then(|image| image.to_rgb8());
+                    self.send(move |w| {
+                        Cards::with_following(&w, |m| m.preview(serial, id, pixels))
+                    });
+                }
+                Advance::Stay
+            }
             Some(Request::Control(PlayerAction::Back, _)) => Advance::Close,
             Some(Request::Backdrop(needed)) => {
                 playback.set_backdrop_needed(needed, &self.ui);

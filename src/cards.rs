@@ -72,6 +72,7 @@ pub struct Cards {
     tx: Sender<Request>,
     notify: ModelNotify,
     view: Cell<u64>,
+    following: bool,
     len: Cell<usize>,
     clock: Cell<u64>,
     pages: RefCell<VecDeque<Page>>,
@@ -84,10 +85,30 @@ impl Cards {
             tx,
             notify: ModelNotify::default(),
             view: Cell::new(0),
+            following: false,
             len: Cell::new(0),
             clock: Cell::new(0),
             pages: RefCell::default(),
             pending: RefCell::default(),
+        }
+    }
+
+    pub fn following(tx: Sender<Request>) -> Self {
+        Self {
+            following: true,
+            ..Self::new(tx)
+        }
+    }
+
+    pub fn with_following(window: &AppWindow, f: impl FnOnce(&Self)) {
+        if let Some(cards) = window.get_following().as_any().downcast_ref::<Self>() {
+            f(cards);
+        }
+    }
+
+    pub fn choose(&self, id: i64) {
+        if self.find(id, |_| {}).is_some() {
+            let _ = self.tx.send(Request::PlayFollowing(self.view.get(), id));
         }
     }
 
@@ -210,7 +231,7 @@ impl Model for Cards {
         if let Some(pos) = pages.iter().position(|p| p.start == start) {
             pages.make_contiguous()[..=pos].rotate_right(1);
             if let Some(tile) = pages[0].tiles.get_mut(index - start) {
-                if std::mem::take(&mut tile.pending) {
+                if !self.following && std::mem::take(&mut tile.pending) {
                     let _ = self.tx.send(Request::Prioritize(self.view.get(), tile.id));
                 }
                 if let Some(name) = &tile.image_name {
@@ -218,15 +239,21 @@ impl Model for Cards {
                     tile.last_use = self.clock.get();
                     if !tile.requested {
                         tile.requested = true;
-                        let _ =
-                            self.tx
-                                .send(Request::Preview(self.view.get(), tile.id, name.clone()));
+                        let _ = self.tx.send(if self.following {
+                            Request::FollowingPreview(self.view.get(), tile.id, name.clone())
+                        } else {
+                            Request::Preview(self.view.get(), tile.id, name.clone())
+                        });
                     }
                 }
                 return Some(tile.data.clone());
             }
         } else if self.pending.borrow_mut().insert(start) {
-            let _ = self.tx.send(Request::Page(self.view.get(), start));
+            let _ = self.tx.send(if self.following {
+                Request::FollowingPage(self.view.get(), start)
+            } else {
+                Request::Page(self.view.get(), start)
+            });
         }
         Some(VideoData::default())
     }

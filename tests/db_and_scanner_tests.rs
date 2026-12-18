@@ -4,6 +4,37 @@ use local_video_library::db::{Db, FeedQuery};
 use rusqlite::{Connection, params};
 
 #[test]
+fn following_catalog_is_paged_and_matches_the_player_order() {
+    let dir = Temp::new();
+    let db = Db::open(&dir.path().join("catalog.sqlite")).unwrap();
+    let ids: Vec<_> = (0..206)
+        .rev()
+        .map(|n| {
+            db.upsert_scanned_file(&format!("Кино/Серия {n}.mkv"), 8, 11)
+                .unwrap()
+        })
+        .rev()
+        .collect();
+    db.upsert_scanned_file("Другое/Серия 3.mkv", 8, 11).unwrap();
+    db.upsert_scanned_file("Кино/Ещё/Серия 4.mkv", 8, 11)
+        .unwrap();
+    db.save_position(ids[4], 1500).unwrap();
+    assert_eq!(db.following_count(ids[2]).unwrap(), 203);
+    let mut list = Vec::new();
+    for offset in [0, 100, 200] {
+        let page = db.following_page(ids[2], offset, 100).unwrap();
+        assert!(page.len() <= 100);
+        if offset == 0 {
+            assert_eq!(page[1].position_ms, Some(1500));
+        }
+        list.extend(page.into_iter().map(|v| v.id));
+    }
+    assert_eq!(list, ids[3..]);
+    assert!(db.following_page(ids[205], 0, 100).unwrap().is_empty());
+    assert_eq!(db.following_count(-1).unwrap(), 0);
+}
+
+#[test]
 fn schema_migration_wal_and_parameter_binding() {
     let dir = Temp::new();
     let path = dir.path().join("library.sqlite");
