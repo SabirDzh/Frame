@@ -1,6 +1,7 @@
 import { TranslationPanel, Caption } from "translation.slint";
 import { EndActions } from "end_actions.slint";
-import { Feed, VideoData } from "feed.slint";
+import { VideoData } from "feed.slint";
+import { FollowingPanel } from "following.slint";
 import { PlayerKeys } from "player_keys.slint";
 import { Theme } from "common.slint";
 import { PlayerAction, PlaybackInfo, Cue, PlayerButton, VolumeButton, SeekBar } from "player_controls.slint";
@@ -18,8 +19,16 @@ export component PlayerView inherits Rectangle {
     in property <[VideoData]> following;
     callback play-following(string);
     private property <bool> catalog;
-    private property <length> shelf: catalog ? clamp(root.height * 0.49, 260px, root.height - 260px) : 0px;
-    animate shelf { duration: 180ms; easing: ease-out; }
+    private property <length> panel-height: self.height * 0.68;
+    private property <float> reveal: catalog ? 1 : 0;
+    private property <length> rise: panel-height * reveal;
+    animate reveal {
+        duration: !root.visible || !root.ready ? 0ms : root.catalog ? 360ms : 300ms;
+        easing: ease-in-out;
+    }
+    private property <float> toolbar: showing ? 1 : 0;
+    animate toolbar { duration: root.showing ? 110ms : 190ms; }
+    private property <float> transport-opacity: clamp(1 - 2.2 * reveal, 0, 1);
     in property <bool> full;
     in property <length> title-inset;
     in property <string> error;
@@ -51,7 +60,7 @@ export component PlayerView inherits Rectangle {
     private property <bool> autoplay;
     private property <int> last-sub: 1;
     private property <bool> awake: true;
-    private property <bool> showing: catalog || awake || back.hovered || pop.hovered || !info.playing || page != Page.closed || controls.has-hover || bar.hovering;
+    private property <bool> showing: catalog || awake || back.hovered || toggle-list.hovered || pop.hovered || !info.playing || page != Page.closed || controls.has-hover || bar.hovering;
     private property <bool> ready: has-frame && error == "";
     out property <bool> needs-backdrop: self.visible && ready && !crop && canvas.gap > 0.1px;
     private property <bool> pulse;
@@ -79,8 +88,16 @@ export component PlayerView inherits Rectangle {
         idle.start();
         idle.restart();
     }
+    function set-catalog(show: bool) {
+        delay.stop();
+        root.pulse = false;
+        root.catalog = show && root.ready && root.following.length > 0;
+        keys.focus();
+        root.wake();
+    }
     function do(op:PlayerAction, value:float) {
         if !self.visible || self.translating { return; }
+        if self.catalog { self.set-catalog(false); }
         keys.focus();
         self.page = Page.closed;
         delay.stop();
@@ -130,7 +147,7 @@ export component PlayerView inherits Rectangle {
         zoom => { if !root.full { root.zoomed = !root.zoomed; root.wake(); } }
         escape => {
             if root.page != Page.closed { root.page = Page.closed; }
-            else if root.catalog { root.catalog = false; }
+            else if root.catalog { root.set-catalog(false); }
             else if root.full { root.do(PlayerAction.fullscreen,0); }
             else { root.do(PlayerAction.back,0); }
         }
@@ -140,7 +157,7 @@ export component PlayerView inherits Rectangle {
         pointer-event(e) => { if e.kind == PointerEventKind.move { root.wake(); } }
     }
     canvas := Rectangle {
-        x: 0px; y: 0px; width: root.width; height: root.height - root.shelf;
+        x: 0px; y: 0px; width: root.width; height: root.height;
         background: black;
         clip: true;
         private property <bool> sides: self.width > self.height * root.aspect;
@@ -169,14 +186,13 @@ export component PlayerView inherits Rectangle {
             text: root.error == "" ? "Открываем видео…" : root.error;
             font-size: 17px; color: white;
         }
-        if root.caption != "" && !root.info.ended: Caption {
+        if root.caption != "" && !root.info.ended && root.reveal < 0.15: Caption {
             line: root.caption; controls: root.showing;
         }
         picture := TouchArea {
             scroll-event(e) => {
-                if root.page == Page.closed && root.ready && e.delta-y != 0px {
-                    root.catalog = e.delta-y < 0px;
-                    root.wake();
+                if root.page == Page.closed && root.ready && e.delta-y < 0px && root.following.length > 0 {
+                    root.set-catalog(true);
                     return accept;
                 }
                 return reject;
@@ -191,7 +207,8 @@ export component PlayerView inherits Rectangle {
                 }
             }
         }
-        if root.info.ended && root.ready: EndActions {
+        if root.info.ended && root.ready && root.transport-opacity > 0: EndActions {
+            opacity: root.transport-opacity;
             has-previous: root.has-previous; has-next: root.has-next;
             command(op) => { root.do(op,0); }
         }
@@ -208,8 +225,7 @@ export component PlayerView inherits Rectangle {
             }
         }
         overlay := Rectangle {
-            opacity: root.showing ? 1 : 0; visible: self.opacity > 0;
-            animate opacity { duration: root.showing ? 110ms : 190ms; }
+            opacity: root.toolbar * root.transport-opacity; visible: self.opacity > 0;
             if root.full: Rectangle {
                 height: 136px; y: 0px;
                 background: @linear-gradient(180deg,#00000099,#00000000);
@@ -234,11 +250,11 @@ export component PlayerView inherits Rectangle {
                 align-right: true; activate => { root.do(PlayerAction.pip,0); }
             }
             Rectangle {
-                height: 128px; y: parent.height - self.height;
+                height: 128px; y: parent.height - self.height - root.rise;
                 background: @linear-gradient(180deg,#00000000,#00000045 55%,#00000085);
             }
             controls := TouchArea {
-                y: parent.height - 50px; height: 50px;
+                y: parent.height - 50px - root.rise; height: 50px;
                 pointer-event(e) => { if e.kind == PointerEventKind.move { root.wake(); } }
                 play := PlayerButton {
                     x: 12px; y: 2px; standalone: true; usable: root.ready;
@@ -282,12 +298,6 @@ export component PlayerView inherits Rectangle {
                         source: @image-url("icons/chevron.svg");
                     }
                     jump := TouchArea { mouse-cursor: pointer; clicked => { link.open(); } }
-                }
-                if !root.catalog && root.ready && clock.x + clock.width + 24px < parent.width / 2 - 20px: PlayerButton {
-                    y: 2px; standalone: true;
-                    icon: @image-url("icons/drop.svg");
-                    name: "Далее в папке";
-                    activate => { root.catalog = true; root.wake(); }
                 }
                 buttons := Rectangle {
                     width: root.full ? 200px : 248px; height: 40px;
@@ -347,7 +357,7 @@ export component PlayerView inherits Rectangle {
                 }
             }
             bar := SeekBar {
-                x: 12px; width: parent.width - 24px; y: parent.height - 70px;
+                x: 12px; width: parent.width - 24px; y: parent.height - 70px - root.rise;
                 info: root.info; enabled: root.ready && root.page == Page.closed;
                 chapters: root.chapters;
                 preview(s) => { return root.preview(s); }
@@ -355,35 +365,22 @@ export component PlayerView inherits Rectangle {
             }
         }
     }
-    if root.shelf > 0px: Rectangle {
-        y: canvas.height; height: root.shelf;
-        clip: true; background: Theme.bg;
-        Rectangle {
-            y: 0px; height: 54px;
-            TouchArea {
-                scroll-event(e) => {
-                    if e.delta-y > 0px { root.catalog = false; return accept; }
-                    return reject;
-                }
-            }
-            HorizontalLayout {
-                x: 20px; alignment: start; spacing: 10px;
-                Text { text: "Далее в папке"; font-size: 19px; font-weight: 650; color: Theme.fg; vertical-alignment: center; }
-                Text { text: "\{root.following.length}"; font-size: 15px; color: Theme.muted; vertical-alignment: center; }
-            }
-            PlayerButton {
-                x: parent.width - 54px; icon: @image-url("icons/clear.svg"); name: "Свернуть (Esc)"; align-right: true;
-                activate => { root.catalog = false; root.wake(); }
-            }
-        }
-        if root.following.length > 0: Feed {
-            x: 20px; y: 54px; width: parent.width - 40px; height: max(0px,parent.height - 54px);
-            cards: root.following; continuing: true;
-            play(key) => { root.catalog = false; root.play-following(key); }
-        }
-        if root.following.length == 0: Text {
-            text: "В этой папке больше нет видео"; color: Theme.muted; font-size: 16px;
-        }
+    if root.ready && (root.catalog || root.reveal > 0): FollowingPanel {
+        cards: root.following; progress: root.reveal; panel-height: root.panel-height;
+        opened: root.catalog;
+        dismiss => { root.set-catalog(false); }
+        choose(key) => { root.set-catalog(false); root.play-following(key); }
+    }
+    toggle-list := PlayerButton {
+        y: parent.height - 48px - root.rise - 12px * root.reveal;
+        visible: root.ready && root.following.length > 0 && root.toolbar > 0 &&
+            (root.catalog || root.reveal > 0 || clock.x + clock.width + 24px < parent.width / 2 - 20px);
+        opacity: root.toolbar;
+        standalone: true;
+        icon: root.reveal > 0.62 ? @image-url("icons/drop.svg") : @image-url("icons/raise.svg");
+        name: root.catalog ? "Свернуть (Esc)" : "Далее в папке";
+        show-tip: false;
+        activate => { root.set-catalog(!root.catalog); }
     }
     if root.translating: TranslationPanel {
         sources: root.sources; busy: root.translation-busy; status: root.translation-status;

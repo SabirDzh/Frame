@@ -170,13 +170,23 @@ mod tests {
         use slint::{ComponentHandle, LogicalPosition, LogicalSize};
         use std::rc::Rc;
 
-        struct TestPlatform;
+        // Advance the frame clock explicitly so no animation depends on host load.
+        struct TestPlatform(Rc<std::cell::Cell<u64>>);
         impl Platform for TestPlatform {
+            fn duration_since_start(&self) -> std::time::Duration {
+                std::time::Duration::from_millis(self.0.get())
+            }
+
             fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
                 Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
             }
         }
-        platform::set_platform(Box::new(TestPlatform)).unwrap();
+        let clock = Rc::new(std::cell::Cell::new(0));
+        platform::set_platform(Box::new(TestPlatform(clock.clone()))).unwrap();
+        let advance = |ms| {
+            clock.set(clock.get() + ms);
+            platform::update_timers_and_animations();
+        };
         let ui = super::AppWindow::new().unwrap();
         ui.set_source_name("Кино".into());
         ui.set_working(true);
@@ -223,15 +233,13 @@ mod tests {
         }
         assert_eq!(ui.get_search(), "film");
         assert!(searches.borrow().is_empty());
-        std::thread::sleep(std::time::Duration::from_millis(190));
-        platform::update_timers_and_animations();
+        advance(190);
         assert_eq!(&*searches.borrow(), &[(0, "film".to_string())]);
         window.dispatch_event(WindowEvent::KeyPressed { text: "s".into() });
         window.dispatch_event(WindowEvent::KeyReleased { text: "s".into() });
         click(610., 118.);
         assert_eq!(searches.borrow()[1], (1, "films".to_string()));
-        std::thread::sleep(std::time::Duration::from_millis(190));
-        platform::update_timers_and_animations();
+        advance(190);
         assert_eq!(searches.borrow().len(), 2);
         ui.set_search("".into());
         click(600., 58.);
@@ -297,13 +305,13 @@ mod tests {
         assert!(ui.get_updates_open());
         click(707., 117.);
         assert!(!ui.get_updates_open());
-        check_player_layout(&ui);
+        check_player_layout(&ui, advance);
         ui.hide().unwrap();
     }
 
     // Test the actual software-rendered pixels, including the edges of the
     // window. The same Slint platform is used for the library and the player.
-    fn check_player_layout(ui: &super::AppWindow) {
+    fn check_player_layout(ui: &super::AppWindow, advance: impl Fn(u64)) {
         use local_video_library::player::Frame;
         use slint::{ComponentHandle, Image, LogicalSize, Rgba8Pixel};
 
@@ -468,26 +476,116 @@ mod tests {
         let picked = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
         let target = picked.clone();
         ui.on_play_following(move |id| *target.borrow_mut() = id.to_string());
-        ui.set_following(
-            [super::VideoData {
-                key: "9".into(),
-                title: "Серия 3".into(),
-                ..Default::default()
-            }]
-            .as_slice()
-            .into(),
+        // A wheel gesture reveals the same three-column overlay in both
+        // modes. Solid thumbnails let us test the real clip and hit bounds.
+        let colors = [
+            Rgba8Pixel::new(0, 115, 186, 255),
+            Rgba8Pixel::new(30, 197, 50, 255),
+            Rgba8Pixel::new(203, 15, 75, 255),
+            Rgba8Pixel::new(100, 160, 180, 255),
+        ];
+        let cards = (0..30)
+            .map(|i| {
+                let mut frame = Frame::new(16, 9);
+                frame.make_mut_slice().fill(colors[i % colors.len()]);
+                super::VideoData {
+                    key: (i + 1).to_string().into(),
+                    title: format!("Серия {}", i + 1).into(),
+                    preview: Image::from_rgba8(frame),
+                    ready: true,
+                    ..Default::default()
+                }
+            })
+            .collect::<Vec<_>>();
+        ui.set_following(cards.as_slice().into());
+        let wheel = |x, y, delta_y| {
+            window.dispatch_event(WindowEvent::PointerScrolled {
+                position: slint::LogicalPosition::new(x, y),
+                delta_x: 0.,
+                delta_y,
+            });
+        };
+        let settle = || {
+            let _ = window.take_snapshot().unwrap();
+            advance(425);
+            window.take_snapshot().unwrap()
+        };
+        let assert_grid = |shot: &slint::SharedPixelBuffer<slint::Rgba8Pixel>| {
+            // The movie must remain edge to edge, even when the drawer is open.
+            assert_eq!(shot.as_slice()[90 * 800 + 36], picture);
+            for (i, x) in [130, 400, 670].into_iter().enumerate() {
+                assert_eq!(shot.as_slice()[245 * 800 + x], colors[i], "column {i}");
+            }
+        };
+        wheel(330., 120., -64.);
+        let _ = window.take_snapshot().unwrap();
+        advance(180);
+        let halfway = window.take_snapshot().unwrap();
+        assert_eq!(halfway.as_slice()[90 * 800 + 36], picture);
+        assert_eq!(halfway.as_slice()[470 * 800 + 130], colors[0]);
+        assert_ne!(halfway.as_slice()[245 * 800 + 130], colors[0]);
+        assert_grid(&settle());
+        wheel(130., 245., -230.);
+        let scrolled = settle();
+        assert_eq!(scrolled.as_slice()[245 * 800 + 130], colors[3]);
+        // The first upward scroll returns to row one. The next one dismisses.
+        wheel(130., 245., 550.);
+        assert_grid(&settle());
+        wheel(130., 245., 60.);
+        assert_eq!(
+            settle().as_slice()[300 * 800 + 400],
+            Rgba8Pixel::new(255, 255, 255, 255)
         );
-        window.dispatch_event(WindowEvent::PointerScrolled {
-            position: slint::LogicalPosition::new(330., 120.),
-            delta_x: 0.,
-            delta_y: -64.,
-        });
-        let _ = window.take_snapshot().unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(210));
-        slint::platform::update_timers_and_animations();
-        let _ = window.take_snapshot().unwrap();
-        click(132., 409.);
-        assert_eq!(&*picked.borrow(), "9");
+        assert!(actions.borrow().is_empty());
+        click(400., 572.);
+        assert_grid(&settle());
+        click(400., 152.);
+        assert_ne!(settle().as_slice()[245 * 800 + 400], colors[1]);
+        assert!(actions.borrow().is_empty());
+        window.set_fullscreen(false);
+        wheel(120., 145., -60.);
+        assert_grid(&settle());
+        key(Key::Escape.into());
+        assert_ne!(settle().as_slice()[245 * 800 + 130], colors[0]);
+        assert!(actions.borrow().is_empty());
+        click(400., 572.);
+        assert_grid(&settle());
+        click(670., 245.);
+        assert_eq!(&*picked.borrow(), "3");
+        let _ = settle();
+
+        // A short final row stays left aligned. Scrolling over the exposed
+        // movie must also move the grid, without seeking or pausing.
+        ui.set_following(cards[..5].into());
+        wheel(250., 100., -60.);
+        assert_grid(&settle());
+        wheel(250., 100., -500.);
+        let last = settle();
+        assert_eq!(last.as_slice()[430 * 800 + 130], colors[3]);
+        assert_eq!(last.as_slice()[430 * 800 + 400], colors[0]);
+        click(670., 430.);
+        assert_eq!(&*picked.borrow(), "3");
+        click(400., 430.);
+        assert_eq!(&*picked.borrow(), "5");
+        let _ = settle();
+
+        // With just one remaining video, a click above the short grid
+        // dismisses it without toggling playback, even after the click delay.
+        ui.set_following(cards[..1].into());
+        wheel(330., 120., -64.);
+        assert_eq!(settle().as_slice()[245 * 800 + 130], colors[0]);
+        click(85., 85.);
+        assert_ne!(settle().as_slice()[245 * 800 + 130], colors[0]);
+        assert!(actions.borrow().is_empty());
+
+        ui.set_following(Default::default());
+        ui.set_has_next(false);
+        wheel(220., 170., -60.);
+        assert_eq!(
+            settle().as_slice()[300 * 800 + 400],
+            Rgba8Pixel::new(255, 255, 255, 255)
+        );
+        assert!(actions.borrow().is_empty());
         ui.invoke_hide_player();
         key("а".into());
         key("f".into());

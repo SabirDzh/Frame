@@ -4,11 +4,14 @@ import { Theme } from "common.slint";
 export component Scrollbar inherits Rectangle {
     in property <length> extent;
     in property <length> viewport;
+    in property <bool> auto-hide;
     in-out property <length> offset;
     private property <length> limit: max(0px, extent - viewport);
     private property <length> travel: max(0px, self.height - thumb.height);
     private property <bool> engaged: hit.has-hover || hit.pressed;
     width: 16px;
+    opacity: !auto-hide || engaged ? 1 : 0;
+    animate opacity { duration: Theme.quick; }
     visible: limit > 0px && viewport > 0px && self.height > 0px;
 
     Rectangle {

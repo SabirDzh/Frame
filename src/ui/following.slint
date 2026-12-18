@@ -1,0 +1,121 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "common.slint";
+import { VideoData } from "feed.slint";
+import { Scrollbar } from "scrollbar.slint";
+
+// A row fills three equal slots, including the final, incomplete row.
+// The hit area also covers the caption, as it does on the library cards.
+component Choice inherits Rectangle {
+    in property <VideoData> video;
+    in property <length> gutter;
+    in property <bool> compact;
+    callback choose(string);
+    accessible-role: button;
+    accessible-label: "Смотреть " + video.title;
+    accessible-action-default => { if root.video.key != "" { root.choose(root.video.key); } }
+    background: hit.pressed ? #303030 : hit.has-hover && hit.enabled ? #1c1c1c : transparent;
+    border-radius: 14px;
+    animate background { duration: Theme.quick; }
+    art := Rectangle {
+        y: 0px; width: root.width - root.gutter; height: self.width * 9 / 16;
+        background: Theme.panel; border-radius: root.compact ? 6px : 8px; clip: true;
+        if root.video.ready: Image {
+            width: 100%; height: 100%; source: root.video.preview; image-fit: cover;
+        }
+        if !root.video.ready: Image {
+            width: 32px; height: 32px; colorize: Theme.faint;
+            source: root.video.failed ? @image-url("icons/alert.svg") : @image-url("icons/film.svg");
+        }
+        if root.video.duration != "": Rectangle {
+            x: parent.width - self.width - 7px; y: parent.height - self.height - 8px;
+            width: duration.preferred-width + 8px; height: root.compact ? 17px : 19px;
+            background: #000000d9; border-radius: 4px;
+            duration := Text {
+                text: root.video.duration; color: white; font-size: root.compact ? 12px : 13px;
+                font-weight: 550;
+            }
+        }
+        if root.video.fraction > 0: Rectangle {
+            height: 4px; y: parent.height - self.height; background: #ffffff55;
+            Rectangle {
+                x: 0px; width: parent.width * clamp(root.video.fraction,0,1);
+                background: Theme.accent;
+            }
+        }
+    }
+    title := Text {
+        x: art.x; y: art.height + (root.compact ? 7px : 9px); width: art.width;
+        text: root.video.title; color: Theme.fg;
+        font-size: root.compact ? 14px : 16px; font-weight: 600;
+        max-lines: 2; wrap: word-wrap; overflow: elide;
+    }
+    folder := Text {
+        x: art.x; y: title.y + title.height + 5px; width: art.width;
+        text: root.video.folder; color: Theme.muted;
+        font-size: root.compact ? 12px : 14px; overflow: elide;
+    }
+    Text {
+        x: art.x; y: folder.y + folder.height + 2px; width: art.width;
+        text: root.video.detail; color: Theme.muted;
+        font-size: root.compact ? 12px : 14px; overflow: elide;
+    }
+    hit := TouchArea {
+        enabled: root.video.key != ""; mouse-cursor: pointer;
+        clicked => { root.choose(root.video.key); }
+    }
+}
+
+// This layer moves independently of the decoding surface. The viewport has a
+// fixed height throughout the transition so ListView keeps its scroll anchor.
+export component FollowingPanel inherits TouchArea {
+    in property <[VideoData]> cards;
+    in property <float> progress;
+    in property <length> panel-height;
+    in property <bool> opened;
+    callback choose(string);
+    callback dismiss();
+    private property <bool> compact: self.width < 1050px;
+    private property <length> margin: compact ? 16px : 24px;
+    private property <length> gutter: compact ? 12px : 16px;
+    private property <length> slot: (self.width - 2 * margin + gutter) / 3;
+    private property <length> row-height: (slot - gutter) * 9 / 16 + (compact ? 100px : 120px);
+    private property <length> top: self.height - list.height * progress;
+    // Handle wheel input before Flickable can consume the gesture at the
+    // top. A gesture on the exposed movie follows the same scroll position.
+    function scroll-by(delta: length) {
+        if !root.opened || delta == 0px { return; }
+        if delta > 0px && list.content-y >= -1px {
+            root.dismiss();
+        } else if root.progress >= 1 {
+            list.content-y = clamp(list.content-y + delta,
+                min(0px, list.visible-height - list.content-height), 0px);
+        }
+    }
+    clicked => { if self.mouse-y < self.top { self.dismiss(); } }
+    scroll-event(e) => { root.scroll-by(e.delta-y); return accept; }
+    Rectangle {
+        y: root.top - root.height * 0.13; height: root.panel-height + root.height * 0.13;
+        background: @linear-gradient(180deg,#00000000,#00000035 17%,#000000bf 34%,black 53%);
+    }
+    list := ListView {
+        y: root.top; x: root.margin - root.gutter / 2;
+        width: 3 * root.slot; height: root.panel-height;
+        horizontal-scrollbar-policy: always-off;
+        vertical-scrollbar-policy: always-off;
+        for row[i] in ceil(root.cards.length / 3): TouchArea {
+            height: root.row-height; width: list.width;
+            scroll-event(e) => { root.scroll-by(e.delta-y); return accept; }
+            for column[j] in min(3, root.cards.length - i * 3): Choice {
+                x: j * root.slot; y: 0px;
+                width: root.slot; height: parent.height - root.gutter / 2;
+                video: root.cards[i * 3 + j]; gutter: root.gutter; compact: root.compact;
+                choose(key) => { if root.opened { root.choose(key); } }
+            }
+        }
+    }
+    Scrollbar {
+        x: parent.width - self.width; y: root.top; height: list.height;
+        extent: list.content-height; viewport: list.visible-height;
+        offset <=> list.content-y; auto-hide: true;
+    }
+}

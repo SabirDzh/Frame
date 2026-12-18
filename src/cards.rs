@@ -5,6 +5,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{HashSet, VecDeque},
     sync::mpsc::Sender,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 pub const PAGE: usize = 100;
@@ -19,6 +20,40 @@ pub fn duration(ms: i64) -> String {
     format!("{:02}:{:02}:{:02}", n / 3600, n / 60 % 60, n % 60)
 }
 
+fn following_detail(path: &str, added_at: i64, now: i64) -> String {
+    let Some((_, ext)) = path.rsplit_once('.') else {
+        return String::new();
+    };
+    if !local_video_library::scanner::ALLOWED_EXTENSIONS
+        .iter()
+        .any(|known| known.eq_ignore_ascii_case(ext))
+    {
+        return String::new();
+    }
+    let format = ext.to_ascii_uppercase();
+    if added_at <= 0 || added_at > now {
+        return format;
+    }
+    let age = match now - added_at {
+        0..60 => "только что".to_owned(),
+        secs @ 60..3600 => format!("{} мин. назад", secs / 60),
+        secs @ 3600..86_400 => format!("{} ч. назад", secs / 3600),
+        secs @ 86_400..2_592_000 => format!("{} дн. назад", secs / 86_400),
+        secs @ 2_592_000..31_536_000 => format!("{} мес. назад", secs / 2_592_000),
+        secs => {
+            let years = secs / 31_536_000;
+            let unit = match (years % 100, years % 10) {
+                (11..=14, _) => "лет",
+                (_, 1) => "год",
+                (_, 2..=4) => "года",
+                _ => "лет",
+            };
+            format!("{years} {unit} назад")
+        }
+    };
+    format!("{format} · {age}")
+}
+
 struct Tile {
     id: i64,
     image_name: Option<String>,
@@ -30,7 +65,7 @@ struct Tile {
 }
 
 impl Tile {
-    fn new(card: VideoCard, root: &str) -> Self {
+    fn new(card: VideoCard, root: &str, following_at: Option<i64>) -> Self {
         let duration_ms = card.duration_ms.unwrap_or_default();
         let fraction = if duration_ms > 0 {
             (card.position_ms.unwrap_or(0) as f32 / duration_ms as f32).clamp(0., 1.)
@@ -52,7 +87,18 @@ impl Tile {
                 } else {
                     card.rel_dir.into()
                 },
-                duration: card.duration_ms.map(duration).unwrap_or_default().into(),
+                duration: card
+                    .duration_ms
+                    .map(if following_at.is_some() {
+                        crate::timeline::clock
+                    } else {
+                        duration
+                    })
+                    .unwrap_or_default()
+                    .into(),
+                detail: following_at
+                    .map(|now| following_detail(&card.rel_path, card.added_at, now).into())
+                    .unwrap_or_default(),
                 failed: card.status == "failed",
                 fraction,
                 ..Default::default()
@@ -126,11 +172,25 @@ impl Cards {
         self.notify.reset();
     }
 
+    // Sample the clock once per requested page, never from a playback timer.
+    fn following_at(&self) -> Option<i64> {
+        self.following.then(|| {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs() as i64
+        })
+    }
+
     pub fn insert(&self, view: u64, start: usize, records: Vec<VideoCard>, root: &str) {
         if view != self.view.get() || !self.pending.borrow_mut().remove(&start) {
             return;
         }
-        let tiles: Vec<_> = records.into_iter().map(|c| Tile::new(c, root)).collect();
+        let following_at = self.following_at();
+        let tiles: Vec<_> = records
+            .into_iter()
+            .map(|c| Tile::new(c, root, following_at))
+            .collect();
         let end = (start + tiles.len()).min(self.len.get());
         {
             let mut pages = self.pages.borrow_mut();
@@ -165,7 +225,7 @@ impl Cards {
             return;
         }
         let id = card.id;
-        let mut tile = Tile::new(card, root);
+        let mut tile = Tile::new(card, root, self.following_at());
         if let Some(i) = self.find(id, |t| std::mem::swap(t, &mut tile)) {
             self.notify.row_changed(i);
         }
@@ -263,6 +323,43 @@ impl Model for Cards {
 mod tests {
     use super::*;
     use std::sync::mpsc::channel;
+
+    #[test]
+    fn following_cards_use_local_metadata_and_select_only_loaded_videos() {
+        use local_video_library::db::Db;
+        assert_eq!(following_detail("1.MkV", 1, 172801), "MKV · 2 дн. назад");
+        assert_eq!(following_detail("2.mp4", 100, 99), "MP4");
+        assert_eq!(
+            following_detail("3.avi", 1, 31_536_001),
+            "AVI · 1 год назад"
+        );
+        let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+        let first = db.upsert_scanned_file("1.mp4", 1, 1).unwrap();
+        let next = db.upsert_scanned_file("2.MKV", 2, 1).unwrap();
+        while let Some(job) = db.next_pending_job().unwrap() {
+            db.finish_job(&job, 90_000, &format!("{}.jpg", job.video_id))
+                .unwrap();
+        }
+        db.save_position(next, 45_000).unwrap();
+        let (tx, rx) = channel();
+        let cards = Cards::following(tx);
+        cards.reset(8, 1);
+        cards.choose(next);
+        assert!(rx.try_recv().is_err());
+        assert_eq!(cards.row_data(0).unwrap().key, "");
+        assert!(matches!(rx.try_recv(), Ok(Request::FollowingPage(8, 0))));
+        cards.insert(8, 0, db.following_page(first, 0, PAGE).unwrap(), "Кино");
+        let tile = cards.row_data(0).unwrap();
+        assert_eq!(tile.folder, "Кино");
+        assert!(tile.detail.starts_with("MKV · "));
+        assert_eq!(tile.duration, "1:30");
+        assert_eq!(tile.fraction, 0.5);
+        assert!(matches!(rx.try_recv(), Ok(Request::FollowingPreview(8, id, _)) if id == next));
+        cards.choose(first);
+        cards.choose(next);
+        assert!(matches!(rx.try_recv(), Ok(Request::PlayFollowing(8, id)) if id == next));
+        assert!(rx.try_recv().is_err());
+    }
 
     #[test]
     fn scrolling_releases_old_pixels_and_reloads_only_the_evicted_preview() {
