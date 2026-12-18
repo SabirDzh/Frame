@@ -17,6 +17,10 @@ flowchart TD
     L --> DB
     L --> P["playback.rs · Playback"]
     P --> DB
+    P --> N["playback/notes.rs · заметки с таймкодами"]
+    N --> DB
+    L --> FSH["share/ · системное меню"]
+    P --> OPT["player_menu.slint · звук, подсветка, таймер"]
     P -->|пауза индексации| W
     P --> V["player/ · LibVLC"]
     P --> Q["timeline/ · кадры для перемотки"]
@@ -56,6 +60,10 @@ flowchart TD
 | `keys` | Горячие клавиши, раскладка | `src/ui/player_keys.slint#key-pressed` → `src/surfaces.rs#fn bind(` → `src/playback.rs#fn command` | `library_controls_and_video_layout` |
 | `speed` | Скорость, настройки | `src/ui/player_controls.slint#global Speeds` → `src/ui/player_menu.slint#component PlayerMenu` → `src/player/mod.rs#fn set_rate` | `libvlc_local_video` |
 | `audio` | Звук, громкость, дорожки | `src/ui/player_controls.slint#component VolumeButton` → `src/playback.rs#fn command` → `src/player/mod.rs#fn set_audio_track` → `src/player/audio_tests.rs#fn decodes_two` | `decodes_two_distinct` |
+| `effects` | Выравнивание громкости и усиление голоса | `src/ui/player_menu.slint#label: "Усиление голоса"` → `src/playback.rs#fn configure(` → `src/player/mod.rs#fn set_audio_effects` → `src/player/vlc_ffi.rs#fn compress(` | `audio_effects` |
+| `sleep` | Таймер сна и блокировка автоперехода | `src/ui/player_menu.slint#label: "Автовыключение"` → `src/playback.rs#fn timer_wait` → `src/library.rs#rx.recv_timeout(wait)` | `sleep_timer` |
+| `notes` | Заметки с таймкодами, редактирование и переход | `src/ui/notes.slint#component NotesPanel` → `src/playback/notes.rs#fn note(` → `src/db/notes.rs#fn notes(` | `timed_notes` |
+| `share` | Поделиться локальным файлом | `src/ui/player_view.slint#tools := TouchArea` → `src/share/mod.rs#fn request(` → `src/share/macos.rs#fn show(` → `src/share/windows.rs#fn present(` | `share_revalidates` |
 | `seek` | Перемотка, главы, превью на шкале | `src/ui/player_controls.slint#component SeekBar` → `src/timeline.rs#fn remember` → `src/player/mod.rs#fn seek_ms` | `seek_preview_is_bounded` |
 | `scrub` | Точная перемотка, жест вверх, лента кадров | `src/ui/player_view.slint#refine(s) =>` → `src/ui/precise_seek.slint#component PreciseSeek` → `src/timeline/sampling.rs#fn sample_batch` → `src/playback.rs#PlayerAction::BeginScrub =>` → `src/main.rs#fn check_precise_seek` | `precise_seek` |
 | `end` | Конец видео, повтор, автопереход | `src/ui/end_actions.slint#component EndActions` → `src/playback.rs#fn command` → `src/playback.rs#fn tick(` → `src/db/playback.rs#fn neighbor` | `replay_reopens` |

@@ -442,6 +442,7 @@ impl Library {
             {
                 Advance::Play(id, None)
             }
+            Some(Request::Note(event)) => playback.note(&self.db, &self.ui, event)?,
             Some(Request::Translation(event)) => {
                 playback.translate(event, self.root.as_ref(), &self.ui, self.tx.clone());
                 Advance::Stay
@@ -473,6 +474,13 @@ impl Library {
                 Advance::Stay
             }
             Some(Request::Control(PlayerAction::Back, _)) => Advance::Close,
+            Some(Request::Control(
+                op @ (PlayerAction::Sleep | PlayerAction::Voice | PlayerAction::Balance),
+                value,
+            )) => {
+                playback.configure(&self.ui, op, value);
+                Advance::Stay
+            }
             Some(Request::Backdrop(needed)) => {
                 playback.set_backdrop_needed(needed, &self.ui);
                 Advance::Stay
@@ -497,7 +505,11 @@ impl Library {
             None => Advance::Stay,
         };
         let advance = match advance {
-            Advance::Stay if playback.ticking() => playback.tick(&self.db, &self.ui)?,
+            Advance::Stay
+                if playback.ticking() || playback.timer_wait().is_some_and(|d| d.is_zero()) =>
+            {
+                playback.tick(&self.db, &self.ui)?
+            }
             other => other,
         };
         match advance {
@@ -536,9 +548,13 @@ impl Library {
             self.error();
         }
         loop {
-            let msg = if playback.ticking() || hover.is_some() {
-                match rx.recv_timeout(Duration::from_millis(if hover.is_some() { 64 } else { 12 }))
-                {
+            let wait = if playback.ticking() || hover.is_some() {
+                Some(Duration::from_millis(if hover.is_some() { 64 } else { 12 }))
+            } else {
+                playback.timer_wait()
+            };
+            let msg = if let Some(wait) = wait {
+                match rx.recv_timeout(wait) {
                     Ok(msg) => Some(msg),
                     Err(RecvTimeoutError::Timeout) => None,
                     Err(RecvTimeoutError::Disconnected) => break,

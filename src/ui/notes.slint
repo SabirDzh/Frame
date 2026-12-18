@@ -1,0 +1,184 @@
+import { Theme, Action } from "common.slint";
+import { PlayerButton } from "player_controls.slint";
+import { Scrollbar } from "scrollbar.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
+
+export struct TimedNote { key: string, time: string, body: string }
+export enum NoteAction { open, close, save, remove, jump }
+
+export component NotesPanel inherits Rectangle {
+    in property <[TimedNote]> entries;
+    in property <string> current-time;
+    in property <string> error;
+    in property <bool> busy;
+    in property <int> revision;
+    in-out property <string> edit-key;
+    private property <string> edit-time;
+    private property <string> delete-key;
+    callback note(NoteAction, string, string);
+    callback close-panel();
+
+    function reset-editor() {
+        editor.text = "";
+        self.edit-key = "";
+        self.edit-time = "";
+        self.delete-key = "";
+        input-scroll.content-y = 0px;
+    }
+    function dismiss() {
+        if self.delete-key != "" { self.delete-key = ""; }
+        else if self.edit-key != "" { self.reset-editor(); }
+        else { self.close-panel(); }
+    }
+    function save() {
+        if !root.busy && editor.text != "" && root.delete-key == "" {
+            root.note(NoteAction.save,root.edit-key,editor.text);
+        }
+    }
+    changed revision => { root.reset-editor(); }
+    init => { editor.focus(); }
+    background: @linear-gradient(90deg, #0000000a, #00000045);
+    TouchArea {
+        clicked => { root.dismiss(); }
+        scroll-event(e) => { return accept; }
+    }
+    panel := Rectangle {
+        width: clamp(parent.width * 0.32, 362px, 464px);
+        height: parent.height - 44px; x: parent.width - self.width - 16px; y: 22px;
+        border-radius: 20px; background: #101011f5;
+        border-width: 1px; border-color: #ffffff19;
+        TouchArea { scroll-event(e) => { return accept; } }
+        Text {
+            x: 20px; y: 18px; height: 28px; vertical-alignment: center;
+            text: "Заметки"; color: white; font-size: 20px; font-weight: 650;
+        }
+        PlayerButton {
+            x: parent.width - self.width - 10px; y: 12px;
+            icon: @image-url("icons/clear.svg"); name: "Закрыть (Esc)"; show-tip: false;
+            activate => { root.close-panel(); }
+        }
+        Rectangle { y: 63px; height: 1px; background: #ffffff1e; }
+        if root.entries.length == 0: Text {
+            x: 18px; width: parent.width - 36px; y: list.y; height: list.height;
+            horizontal-alignment: center; vertical-alignment: center;
+            text: root.busy ? "Загрузка…" : "Здесь появятся ваши заметки";
+            color: Theme.muted; font-size: 14px;
+        }
+        list := ListView {
+            x: 8px; width: parent.width - 24px; y: 70px; height: footer.y - self.y - 8px;
+            horizontal-scrollbar-policy: always-off; vertical-scrollbar-policy: always-off;
+            for entry in root.entries: Rectangle {
+                width: list.visible-width; height: 58px + body.preferred-height;
+                Rectangle {
+                    y: 0px; height: parent.height - 4px; border-radius: 12px;
+                    background: root.edit-key == entry.key ? #ffffff12 : jump.has-hover ? #ffffff0c : transparent;
+                    Rectangle {
+                        x: 12px; y: 9px; height: 24px; width: stamp.preferred-width + 16px;
+                        border-radius: 6px; background: #ffffff1e;
+                        stamp := Text { text: entry.time; color: white; font-size: 13px; font-weight: 600; }
+                    }
+                    body := Text {
+                        x: 12px; y: 39px; width: parent.width - 24px; wrap: word-wrap;
+                        text: entry.body; color: Theme.fg; font-size: 14px;
+                    }
+                    accessible-role: button; accessible-label: "Перейти к " + entry.time + " " + entry.body;
+                    accessible-action-default => { root.note(NoteAction.jump, entry.key, ""); }
+                    jump := TouchArea {
+                        enabled: !root.busy; mouse-cursor: pointer;
+                        clicked => { root.note(NoteAction.jump,entry.key,""); }
+                    }
+                    PlayerButton {
+                        x: parent.width - 82px; y: 2px; name: "Изменить"; show-tip: false;
+                        usable: !root.busy; custom: true;
+                        Image { width: 18px; height: 18px; source: @image-url("icons/edit.svg"); }
+                        activate => {
+                            root.edit-key = entry.key;
+                            root.edit-time = entry.time;
+                            editor.text = entry.body;
+                            editor.focus();
+                        }
+                    }
+                    PlayerButton {
+                        x: parent.width - 42px; y: 2px; name: "Удалить"; show-tip: false;
+                        usable: !root.busy; custom: true;
+                        Image { width: 18px; height: 18px; source: @image-url("icons/remove-note.svg"); }
+                        activate => { root.delete-key = entry.key; }
+                    }
+                }
+            }
+        }
+        Scrollbar {
+            x: parent.width - self.width; y: list.y; height: list.height;
+            extent: list.content-height; viewport: list.visible-height; offset <=> list.content-y;
+        }
+        footer := Rectangle {
+            x: 16px; width: parent.width - 32px;
+            height: root.error == "" ? 166px : 202px; y: parent.height - self.height;
+            Text {
+                x: 2px; y: 0px; font-size: 13px; font-weight: 550; color: Theme.muted;
+                text: root.edit-key == "" ? "Новая заметка  ·  " + root.current-time : "Изменить  ·  " + root.edit-time;
+            }
+            Rectangle {
+                y: 25px; height: 74px; border-radius: 12px; background: #ffffff0f;
+                border-width: 1px; border-color: editor.has-focus ? #ffffff60 : #ffffff24;
+                if editor.text == "": Text {
+                    x: 12px; y: 10px; color: Theme.faint; font-size: 14px; text: "Напишите заметку…";
+                }
+                input-scroll := ScrollView {
+                    x: 12px; y: 10px; width: parent.width - 24px; height: parent.height - 20px;
+                    content-width: self.visible-width;
+                    content-height: max(self.visible-height, editor.preferred-height);
+                    horizontal-scrollbar-policy: always-off; vertical-scrollbar-policy: always-off;
+                    editor := TextInput {
+                        single-line: false; wrap: word-wrap; color: white; font-size: 14px;
+                        accessible-label: "Текст заметки";
+                        selection-background-color: Theme.focus;
+                        read-only: root.busy || root.delete-key != "";
+                        cursor-position-changed(pos) => {
+                            if pos.y + input-scroll.content-y < 0px {
+                                input-scroll.content-y = -pos.y;
+                            } else if pos.y + input-scroll.content-y > input-scroll.visible-height - 18px {
+                                input-scroll.content-y = min(0px, input-scroll.visible-height - pos.y - 18px);
+                            }
+                        }
+                        key-pressed(e) => {
+                            if e.text == Key.Escape { root.dismiss(); return accept; }
+                            if e.text == Key.Return && !e.modifiers.shift { root.save(); return accept; }
+                            return reject;
+                        }
+                    }
+                }
+            }
+            if root.error != "": Text {
+                y: 100px; height: 36px; width: parent.width; vertical-alignment: center;
+                wrap: word-wrap; text: root.error; color: #ff8c9f; font-size: 13px;
+            }
+            if root.edit-key != "": Action {
+                x: parent.width - 232px; y: parent.height - 56px; width: 104px; label: "Отмена";
+                has-icon: false; usable: !root.busy; activated => { root.reset-editor(); }
+            }
+            Action {
+                x: parent.width - self.width; y: parent.height - 56px; width: 120px;
+                label: root.edit-key == "" ? "Добавить" : "Сохранить";
+                has-icon: false; primary: true; usable: !root.busy && editor.text != "";
+                activated => { root.save(); }
+            }
+        }
+        if root.delete-key != "": Rectangle {
+            border-radius: 20px; background: Theme.overlay;
+            TouchArea { clicked => { root.delete-key = ""; } }
+            Rectangle {
+                width: parent.width - 40px; height: 132px; border-radius: 18px; background: Theme.panel;
+                TouchArea {}
+                Text { x: 20px; y: 22px; text: "Удалить заметку?"; color: white; font-weight: 600; font-size: 17px; }
+                Action { x: 20px; y: 70px; width: 122px; label: "Отмена"; has-icon: false;
+                    activated => { root.delete-key = ""; }
+                }
+                Action { x: parent.width - 142px; y: 70px; width: 122px; primary: true;
+                    label: "Удалить"; has-icon: false; usable: !root.busy;
+                    activated => { root.note(NoteAction.remove,root.delete-key,""); root.delete-key = ""; }
+                }
+            }
+        }
+    }
+}

@@ -1,7 +1,8 @@
 //! Runs on the library thread. SQLite and the LibVLC control API never run on
 //! the GUI thread or on a VLC callback thread.
+pub mod notes;
 use super::{
-    AppWindow, PlaybackInfo, PlayerAction, Request,
+    AppWindow, PlaybackInfo, PlaybackOptions, PlayerAction, Request,
     timeline::{self, Previews, clock},
     translation,
 };
@@ -33,6 +34,8 @@ pub struct Playback {
     backdrop: crate::backdrop::Backdrop,
     visible: bool,
     autoplay: bool,
+    options: PlaybackOptions,
+    deadline: Option<Instant>,
     translation: translation::Session,
     serial: u64,
 }
@@ -54,6 +57,8 @@ struct Item {
     previews: Previews,
     _sampler: timeline::Sampler,
     resume_after_scrub: bool,
+    resume_after_notes: bool,
+    note_time: Option<i64>,
     position: i64,
     seek_started: Option<Instant>,
     // A delayed UI callback for the previous file must never gate the first frame of a replay.
@@ -102,6 +107,12 @@ fn send(ui: &Weak<AppWindow>, f: impl FnOnce(AppWindow) + Send + 'static) {
 }
 
 fn clear_picture(w: &AppWindow) {
+    w.set_media_token(Default::default());
+    w.on_share(|| {});
+    w.set_share_busy(false);
+    w.set_video_notes(Default::default());
+    w.set_notes_busy(false);
+    w.set_notes_error(Default::default());
     w.set_caption(Default::default());
     w.set_sources(Default::default());
     w.set_translation_busy(false);
@@ -112,6 +123,58 @@ fn clear_picture(w: &AppWindow) {
 }
 
 impl Playback {
+    // One deadline in the existing worker. A paused player with no timer
+    // still blocks on recv(), with no background polling.
+    pub fn timer_wait(&self) -> Option<Duration> {
+        self.deadline
+            .map(|d| d.saturating_duration_since(Instant::now()))
+    }
+
+    fn publish_options(&self, ui: &Weak<AppWindow>) {
+        let options = self.options.clone();
+        send(ui, move |w| w.set_options(options));
+    }
+
+    pub fn configure(&mut self, ui: &Weak<AppWindow>, op: PlayerAction, value: f32) {
+        let Some(p) = self.engine.as_mut() else {
+            return;
+        };
+        match op {
+            PlayerAction::Sleep => {
+                let i = value as usize;
+                let Some(&minutes) = [0, 10, 15, 20, 30, 45, 60, 0].get(i) else {
+                    return;
+                };
+                self.options.sleep = i as i32;
+                self.deadline =
+                    (minutes > 0).then(|| Instant::now() + Duration::from_secs(60 * minutes));
+            }
+            PlayerAction::Balance | PlayerAction::Voice => {
+                let level = if op == PlayerAction::Balance {
+                    value != 0.
+                } else {
+                    self.options.balance
+                };
+                let voice = if op == PlayerAction::Voice {
+                    value != 0.
+                } else {
+                    self.options.voice
+                };
+                if p.set_audio_effects(level, voice) {
+                    self.options.balance = level;
+                    self.options.voice = voice;
+                } else {
+                    p.set_audio_effects(self.options.balance, self.options.voice);
+                    send(ui, |w| {
+                        w.invoke_notice("Не удалось применить аудиофильтр".into())
+                    });
+                }
+            }
+            _ => return,
+        }
+        self.publish_options(ui);
+    }
+
     pub fn visible(&self) -> bool {
         self.visible
     }
@@ -187,6 +250,7 @@ impl Playback {
         self.serial = self.serial.wrapping_add(1);
         let serial = self.serial;
         let title = video.title;
+        let sharing = root.cloned().map(|root| (root, video.rel_path.clone()));
         let previews = Previews::default();
         let preview_reader = previews.clone();
         let volume = self.volume.unwrap_or(100);
@@ -201,6 +265,10 @@ impl Playback {
             crate::cards::Cards::with_following(&w, |m| m.reset(serial, count));
             w.set_player_error("".into());
             clear_picture(&w);
+            w.set_media_token(serial.to_string().into());
+            if let Some((saved, relative)) = sharing {
+                crate::share::bind(&w, saved, relative);
+            }
             w.set_audio_tracks(Default::default());
             w.set_subtitle_tracks(Default::default());
             w.set_playback(PlaybackInfo {
@@ -230,10 +298,19 @@ impl Playback {
             if let Some(level) = self.volume {
                 player.set_volume(level);
             }
+            (self.options.can_balance, self.options.can_voice) = player.audio_features();
+            if (self.options.balance || self.options.voice)
+                && !player.set_audio_effects(self.options.balance, self.options.voice)
+            {
+                self.options.balance = false;
+                self.options.voice = false;
+                player.set_audio_effects(false, false);
+            }
             self.engine = Some(player);
         }
         let engine = self.engine.as_mut().unwrap();
         engine.open_file(&source, position)?;
+        self.publish_options(ui);
         let now = Instant::now();
         self.current = Some(Item {
             id,
@@ -253,6 +330,8 @@ impl Playback {
             length: video.duration_ms.unwrap_or_default(),
             _sampler: timeline::Sampler::bind(source, previews.clone(), ui),
             resume_after_scrub: false,
+            resume_after_notes: false,
+            note_time: None,
             previews,
             frame_queued: Arc::default(),
             received_frame: false,
@@ -386,6 +465,9 @@ impl Playback {
             }
             PlayerAction::Back
             | PlayerAction::Fullscreen
+            | PlayerAction::Sleep
+            | PlayerAction::Balance
+            | PlayerAction::Voice
             | PlayerAction::Pip
             | PlayerAction::Autoplay => {}
         }
@@ -393,10 +475,32 @@ impl Playback {
     }
 
     pub fn tick(&mut self, db: &Db, ui: &Weak<AppWindow>) -> Result<Advance> {
+        let expired = self.deadline.is_some_and(|d| Instant::now() >= d);
+        if expired {
+            self.deadline = None;
+            self.options.sleep = 0;
+            self.publish_options(ui);
+        }
         let (Some(item), Some(p)) = (&mut self.current, &mut self.engine) else {
             return Ok(Advance::Stay);
         };
+        if item.ended {
+            return Ok(Advance::Stay);
+        }
         let state = p.state();
+        if expired {
+            self.translation.prevent_resume();
+            item.resume_after_notes = false;
+            item.resume_after_scrub = false;
+            if matches!(state, State::Opening | State::Playing) {
+                p.set_paused(true);
+                item.last_info = None;
+                item.changed = Instant::now();
+                send(ui, |w| {
+                    w.invoke_notice("Видео приостановлено по таймеру".into())
+                });
+            }
+        }
         if state == State::Failed
             || (!item.received_frame && item.opened.elapsed() > Duration::from_secs(15))
         {
@@ -432,10 +536,15 @@ impl Playback {
                 return Err(io::Error::other("Нет видеокадров").into());
             }
             db.clear_position(item.id)?;
-            if let Some(id) = item.next.filter(|_| self.autoplay) {
+            if let Some(id) = item
+                .next
+                .filter(|_| self.autoplay && !expired && self.options.sleep != 7)
+            {
                 self.current = None;
                 return Ok(Advance::Play(id, None));
             }
+            self.deadline = None;
+            self.options.sleep = 0;
             // Keep the frame and window around without polling a stopped VLC
             // player. Replay and seek reopen the validated file on demand.
             item.ended = true;
@@ -443,6 +552,7 @@ impl Playback {
             item.length = item.length.max(p.duration_ms()).max(item.position);
             item.position = item.length;
             let length = item.length;
+            self.publish_options(ui);
             send(ui, move |w| {
                 w.set_caption(Default::default());
                 let mut info = w.get_playback();
@@ -613,6 +723,8 @@ impl Playback {
         let saved = self.save(db);
         self.current = None;
         self.backdrop.clear_picture();
+        self.options.sleep = 0;
+        self.deadline = None;
         self.translation = Default::default();
         self.engine.take();
         self.visible = false;
@@ -651,6 +763,68 @@ mod tests {
     use super::*;
     use crate::common;
     use std::{fs, thread};
+
+    #[test]
+    fn sleep_timer_pauses_only_once_and_end_timer_overrides_autoplay() {
+        let temp = common::Temp::new();
+        let db = Db::open(&temp.path().join("test.db")).unwrap();
+        let root = volume::save_root(temp.path()).unwrap();
+        fs::write(
+            temp.path().join("1.mp4"),
+            include_bytes!("../tests/fixtures/tones.mp4"),
+        )
+        .unwrap();
+        let id = db.upsert_scanned_file("1.mp4", 8, 0).unwrap();
+        db.upsert_scanned_file("2.mp4", 8, 0).unwrap();
+        let ui = Weak::default();
+        let mut p = Playback {
+            volume: Some(0),
+            autoplay: true,
+            ..Default::default()
+        };
+        p.open(&db, Some(&root), None, &ui, id, Some(1000)).unwrap();
+        let wait = |p: &mut Playback, state| {
+            let start = Instant::now();
+            loop {
+                assert!(start.elapsed() < Duration::from_secs(10));
+                assert!(matches!(p.tick(&db, &ui).unwrap(), Advance::Stay));
+                let item = p.current.as_ref().unwrap();
+                if item.received_frame
+                    && p.engine.as_ref().unwrap().state() == state
+                    && (state != State::Ended || item.ended)
+                    && (state != State::Paused || item.paused)
+                {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(12));
+            }
+        };
+        wait(&mut p, State::Playing);
+        for (i, minutes) in [10, 15, 20, 30, 45, 60].into_iter().enumerate() {
+            p.configure(&ui, PlayerAction::Sleep, (i + 1) as f32);
+            assert!(p.timer_wait().unwrap().as_secs().abs_diff(minutes * 60) <= 1);
+        }
+        p.configure(&ui, PlayerAction::Sleep, 0.);
+        assert!(p.timer_wait().is_none());
+        p.configure(&ui, PlayerAction::Sleep, 1.);
+        p.deadline = Some(Instant::now());
+        wait(&mut p, State::Paused);
+        assert!(p.timer_wait().is_none());
+        assert_eq!(p.options.sleep, 0);
+        assert!(db.position(id).unwrap().is_some());
+        p.current.as_mut().unwrap().resume_after_notes = true;
+        p.deadline = Some(Instant::now());
+        p.tick(&db, &ui).unwrap();
+        assert!(!p.current.as_ref().unwrap().resume_after_notes);
+        assert_eq!(p.engine.as_ref().unwrap().state(), State::Paused);
+        p.configure(&ui, PlayerAction::Sleep, 7.);
+        p.command(&db, PlayerAction::PlayAt, 0.82).unwrap();
+        wait(&mut p, State::Ended);
+        assert_eq!(p.options.sleep, 0);
+        assert!(p.autoplay && p.visible() && !p.ticking());
+        assert_eq!(db.position(id).unwrap(), None);
+        p.close(&db, None, &ui).unwrap();
+    }
 
     #[test]
     fn precise_seek_cancel_restores_pause_and_only_play_at_saves_the_target() {

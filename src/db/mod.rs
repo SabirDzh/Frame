@@ -1,3 +1,5 @@
+mod notes;
+pub use notes::VideoNote;
 mod playback;
 mod queue;
 mod selection;
@@ -101,6 +103,7 @@ impl Db {
              ON videos(rel_dir,added_at DESC,id DESC) WHERE listed=1",
             params![],
         )?;
+        notes::prepare(&conn)?;
         videos::prepare_title_order(&conn)?;
         Ok(Self { conn })
     }

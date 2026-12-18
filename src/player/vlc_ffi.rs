@@ -1,5 +1,6 @@
-//! Only the LibVLC 3.0.24 calls used by this player. Signatures follow
-//! sdk/include/vlc/{libvlc,libvlc_media,libvlc_media_player}.h.
+//! LibVLC 3.0.24 calls from sdk/include/vlc/{libvlc,libvlc_media,
+//! libvlc_media_player}.h and a small set of version-pinned core functions
+//! for the compressor (see Filters).
 //! Load from the private runtime directory, never PATH or the input directory.
 use std::{
     ffi::{CStr, c_char, c_int, c_uint, c_void},
@@ -54,6 +55,8 @@ pub const ERROR: c_int = 7;
 macro_rules! bindings {
     ($($(#[$attr:meta])* $name:ident($($arg:ty),*) $(-> $ret:ty)?;)+) => {
         pub struct Api {
+            pub filters: Option<Filters>,
+            pub voice_available: bool,
             #[cfg(target_os = "macos")]
             pub cached_plugins: bool,
             $($(#[$attr])* pub $name:unsafe extern "C" fn($($arg),*) $(-> $ret)?,)+
@@ -61,10 +64,16 @@ macro_rules! bindings {
         impl Api {
             fn load()->io::Result<Self>{
                 let dir = runtime_dir()?;
-                let handle=loader::load(&dir)?;
+                let core=loader::load(&dir, "libvlccore")?;
+                let handle=loader::load(&dir, "libvlc")?;
+                let plugins=dir.join(if cfg!(windows) { "plugins" } else { "vlc/plugins" });
+                let installed = |name| plugins.join(format!("lib{name}_plugin.{}", std::env::consts::DLL_EXTENSION))
+                    .symlink_metadata().is_ok_and(|m| m.is_file() && !crate::volume::is_link(&m));
                 // Each exported function is resolved once. The loaded modules
                 // stay resident until process exit, including during callbacks.
                 let api=Self {
+                    filters: if installed("compressor") { Filters::load(core).ok() } else { None },
+                    voice_available: installed("equalizer"),
                     #[cfg(target_os = "macos")]
                     cached_plugins: packaged_cache_matches(
                         &dir,
@@ -116,6 +125,11 @@ bindings! {
     media_player_set_rate(*mut Player,f32)->c_int;
     audio_set_volume(*mut Player,c_int)->c_int;
     audio_get_volume(*mut Player)->c_int;
+    audio_equalizer_new()->Opaque;
+    audio_equalizer_release(Opaque);
+    audio_equalizer_set_amp_at_index(Opaque, f32, c_uint)->c_int;
+    audio_equalizer_set_preamp(Opaque, f32)->c_int;
+    media_player_set_equalizer(*mut Player, Opaque)->c_int;
     #[cfg(test)]
     audio_set_callbacks(*mut Player,AudioPlay,AudioTime,AudioTime,AudioTime,Option<unsafe extern "C" fn(Opaque)>,Opaque);
     #[cfg(test)]
@@ -260,15 +274,12 @@ mod loader {
             io::Error::other(unsafe { CStr::from_ptr(why) }.to_string_lossy().to_string())
         }
     }
-    pub fn load(dir: &Path) -> io::Result<Opaque> {
-        let mut handle = std::ptr::null_mut();
-        for lib in ["libvlccore.dylib", "libvlc.dylib"] {
-            let path = CString::new(dir.join(lib).as_os_str().as_bytes())?;
-            // RTLD_NOW | RTLD_LOCAL. The second library refers to the first via @rpath.
-            handle = unsafe { dlopen(path.as_ptr(), 2 | 4) };
-            if handle.is_null() {
-                return Err(error());
-            }
+    pub fn load(dir: &Path, lib: &str) -> io::Result<Opaque> {
+        let path = CString::new(dir.join(format!("{lib}.dylib")).as_os_str().as_bytes())?;
+        // RTLD_NOW | RTLD_LOCAL. The second library refers to the first via @rpath.
+        let handle = unsafe { dlopen(path.as_ptr(), 2 | 4) };
+        if handle.is_null() {
+            return Err(error());
         }
         Ok(handle)
     }
@@ -287,9 +298,9 @@ mod loader {
         fn LoadLibraryExW(name: *const u16, file: Opaque, flags: u32) -> Opaque;
         fn GetProcAddress(lib: Opaque, name: *const c_char) -> Opaque;
     }
-    pub fn load(dir: &Path) -> io::Result<Opaque> {
+    pub fn load(dir: &Path, lib: &str) -> io::Result<Opaque> {
         let path: Vec<u16> = dir
-            .join("libvlc.dll")
+            .join(format!("{lib}.dll"))
             .as_os_str()
             .encode_wide()
             .chain([0])
@@ -308,6 +319,95 @@ mod loader {
             Err(io::Error::last_os_error())
         } else {
             Ok(p)
+        }
+    }
+}
+
+// VLC 3.0.24 exposes only the equalizer in libvlc. The exported VLC core
+// plugin ABI lets us also attach the bundled compressor to an existing aout.
+// Pinned to this release: include/vlc_{common,objects,variables}.h,
+// lib/media_player_internal.h (player starts with VLC_COMMON_MEMBERS).
+#[repr(C)]
+union Value {
+    integer: i64,
+    pointer: Opaque,
+}
+#[repr(C)]
+struct Children {
+    kind: c_int,
+    count: c_int,
+    values: *const Value,
+}
+pub struct Filters {
+    children: unsafe extern "C" fn(Opaque) -> *mut Children,
+    release: unsafe extern "C" fn(*mut Children),
+    kind: unsafe extern "C" fn(Opaque, *const c_char) -> c_int,
+    set: unsafe extern "C" fn(Opaque, *const c_char, c_int, Value) -> c_int,
+}
+
+impl Filters {
+    fn load(core: Opaque) -> io::Result<Self> {
+        macro_rules! function {
+            ($name:expr, $ty:ty) => {{
+                let ptr = loader::symbol(core, $name)?;
+                // SAFETY: signatures from the pinned VLC 3 headers. The
+                // loader retains libvlccore for the lifetime of the program.
+                unsafe { std::mem::transmute::<Opaque, $ty>(ptr) }
+            }};
+        }
+        Ok(Self {
+            children: function!(
+                c"vlc_list_children",
+                unsafe extern "C" fn(Opaque) -> *mut Children
+            ),
+            release: function!(c"vlc_list_release", unsafe extern "C" fn(*mut Children)),
+            kind: function!(
+                c"var_Type",
+                unsafe extern "C" fn(Opaque, *const c_char) -> c_int
+            ),
+            set: function!(
+                c"var_SetChecked",
+                unsafe extern "C" fn(Opaque, *const c_char, c_int, Value) -> c_int
+            ),
+        })
+    }
+
+    pub unsafe fn compress(&self, player: *mut Player, voice: bool) -> bool {
+        const STRING: i32 = 0x40;
+        let name = c"audio-filter".as_ptr();
+        let chain = if voice {
+            c"equalizer:compressor"
+        } else {
+            c"compressor"
+        };
+        let apply = |object| unsafe {
+            (self.set)(
+                object,
+                name,
+                STRING,
+                Value {
+                    pointer: chain.as_ptr().cast_mut().cast(),
+                },
+            ) == 0
+        };
+        // SAFETY: caller owns a live player. VLC's list holds references to its
+        // children until release. Use the same filter variable on player and
+        // current output as libvlc_media_player_set_equalizer does, including
+        // inheritance by outputs created later after switching tracks.
+        unsafe {
+            let children = (self.children)(player.cast());
+            if children.is_null() {
+                return false;
+            }
+            let mut ok = apply(player.cast());
+            for i in 0..(*children).count {
+                let child = (*(*children).values.add(i as usize)).pointer;
+                if (self.kind)(child, name) & 0xf0 == STRING {
+                    ok &= apply(child);
+                }
+            }
+            (self.release)(children);
+            ok
         }
     }
 }

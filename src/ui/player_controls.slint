@@ -6,7 +6,11 @@ export global Speeds {
     out property <int> last: labels.length - 1;
 }
 
-export enum PlayerAction { back, toggle, seek, skip, volume, speed, audio, subtitles, fullscreen, next, previous, autoplay, pip, step, begin-scrub, cancel-scrub, play-at }
+export enum PlayerAction { back, toggle, seek, skip, volume, speed, audio, subtitles, fullscreen, next, previous, autoplay, pip, step, begin-scrub, cancel-scrub, play-at, balance, voice, sleep }
+
+export struct PlaybackOptions {
+    balance: bool, voice: bool, can-balance: bool, can-voice: bool, sleep: int,
+}
 
 export struct PlaybackInfo {
     elapsed: string,
@@ -36,6 +40,7 @@ export component PlayerButton inherits Rectangle {
     in property <bool> align-right;
     in property <bool> tip-below;
     in property <bool> custom;
+    in property <bool> on-press;
     out property <bool> hovered: hit.has-hover;
     callback activate();
     width: 40px; height: 40px; border-radius: 20px;
@@ -56,7 +61,12 @@ export component PlayerButton inherits Rectangle {
     @children
     hit := TouchArea {
         mouse-cursor: root.usable ? pointer : default;
-        clicked => { if root.usable { root.activate(); } }
+        pointer-event(e) => {
+            if root.on-press && root.usable && e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                root.activate();
+            }
+        }
+        clicked => { if root.usable && !root.on-press { root.activate(); } }
     }
     if root.hovered && root.show-tip && root.name != "": Rectangle {
         x: root.align-left ? 0px : root.align-right ? parent.width - self.width : (parent.width - self.width) / 2;

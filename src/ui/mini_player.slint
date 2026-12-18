@@ -104,7 +104,8 @@ export component MiniWindow inherits Window {
     background: transparent;
     in property <image> frame;
     in property <image> backdrop;
-    private property <bool> margins: frame.height > 0 && abs(self.width - self.height * frame.width / max(frame.height,1)) > 0.1px;
+    in property <bool> lighting: true;
+    private property <bool> margins: lighting && frame.height > 0 && abs(self.width - self.height * frame.width / max(frame.height,1)) > 0.1px;
     callback margins-changed(bool);
     changed margins => { self.margins-changed(self.margins); }
     in property <bool> has-previous;

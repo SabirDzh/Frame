@@ -105,6 +105,10 @@ fn read_tracks(
 }
 
 impl Session {
+    pub fn prevent_resume(&mut self) {
+        self.resume = false;
+    }
+
     fn cancel(&mut self) {
         if let Some(job) = self.job.take() {
             job.store(true, Ordering::Release);

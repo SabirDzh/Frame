@@ -50,6 +50,7 @@ fn update(app: &AppWindow, mini: &MiniWindow) {
     mini.set_frame(app.get_player_frame());
     mini.set_caption(app.get_caption());
     mini.set_backdrop(app.get_player_backdrop());
+    mini.set_lighting(app.get_lighting());
     mini.set_info(app.get_playback());
     mini.set_has_previous(app.get_has_previous());
     mini.set_has_next(app.get_has_next());
@@ -114,6 +115,7 @@ fn media_keys(window: &slint::Window, app: &AppWindow, mini: bool) {
         };
         if !app.get_in_player()
             || app.get_translating()
+            || app.get_taking_notes()
             || app.get_refining()
             || app.get_pip() != mini
             || event.state != ElementState::Pressed

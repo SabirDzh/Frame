@@ -1,15 +1,19 @@
 import { Theme } from "common.slint";
 import { Scrollbar } from "scrollbar.slint";
 import { ListView } from "std-widgets.slint";
-import { PlayerAction, PlaybackInfo, Cue, Speeds } from "player_controls.slint";
+import { PlayerAction, PlaybackOptions, PlaybackInfo, Cue, Speeds } from "player_controls.slint";
 
-export enum Page { closed, settings, speed, audio, subtitles, chapters, translate }
+export enum Page { closed, settings, speed, audio, subtitles, chapters, translate, sleep, notes }
 
 component Setting inherits Rectangle {
     in property <image> icon;
     in property <string> label;
     in property <string> value;
     in property <bool> usable: true;
+    in property <bool> toggle;
+    in property <bool> checked;
+    accessible-checkable: toggle;
+    accessible-checked: checked;
     callback activate();
     height: 48px;
     accessible-role: button;
@@ -26,7 +30,16 @@ component Setting inherits Rectangle {
         font-size: 14px; color: #bdbdbd; text: root.value;
         horizontal-alignment: right; overflow: elide;
     }
-    if root.usable: Image {
+    if root.toggle && root.usable: Rectangle {
+        width: 40px; height: 24px; x: parent.width - self.width - 8px;
+        border-radius: 12px; background: root.checked ? #ffffff55 : #00000066;
+        Rectangle {
+            width: 20px; height: 20px; border-radius: 10px;
+            x: root.checked ? 18px : 2px; background: root.checked ? white : #b6b6b6;
+            animate x, background { duration: Theme.quick; easing: ease-out; }
+        }
+    }
+    if root.usable && !root.toggle: Image {
         x: parent.width - 29px; width: 16px; height: 16px;
         colorize: #cccccc; source: @image-url("icons/right.svg");
     }
@@ -40,26 +53,48 @@ export component PlayerMenu inherits Rectangle {
     in-out property <Page> page;
     in property <PlaybackInfo> info;
     in property <bool> has-next;
+    in property <PlaybackOptions> options;
+    in-out property <bool> lighting;
+    private property <[string]> timers: ["ВЫКЛ", "10 мин.", "15 мин.", "20 мин.", "30 мин.", "45 мин.", "60 мин.", "До конца видео"];
+    private property <bool> timer-list: page == Page.sleep;
+    private property <length> row-height: timer-list ? 48px : 44px;
     in property <[string]> audio-tracks;
     in property <[string]> subtitle-tracks;
     in property <[Cue]> chapters;
     in property <length> available-height;
     callback action(PlayerAction, float);
     private property <[string]> rates: Speeds.labels;
-    private property <[string]> choices: page == Page.speed ? rates : page == Page.audio ? audio-tracks : subtitle-tracks;
-    private property <int> selected: page == Page.speed ? info.rate : page == Page.audio ? info.audio :
+    private property <[string]> choices: timer-list ? timers : page == Page.speed ? rates : page == Page.audio ? audio-tracks : subtitle-tracks;
+    private property <int> selected: timer-list ? options.sleep : page == Page.speed ? info.rate : page == Page.audio ? info.audio :
         page == Page.chapters ? info.chapter : info.subtitle;
     private property <bool> overview: page == Page.settings;
     private property <bool> seeking: page == Page.chapters;
     private property <int> count: seeking ? chapters.length : choices.length;
-    private property <string> title: seeking ? "Главы" : page == Page.speed ? "Скорость воспроизведения" :
+    private property <string> title: timer-list ? "Автовыключение" : seeking ? "Главы" : page == Page.speed ? "Скорость воспроизведения" :
         page == Page.audio ? "Звуковая дорожка" : "Субтитры";
-    background: Theme.popup; border-radius: 12px; clip: true;
-    width: overview ? 562px : 400px;
-    height: min(available-height, overview ? 208px : 60px + 44px * count);
+    background: #09090ac9; border-radius: 12px; clip: true;
+    width: overview ? 562px : timer-list ? 251px : 400px;
+    height: min(available-height, overview ? 400px : 60px + row-height * count);
     TouchArea {}
     if root.overview: VerticalLayout {
         padding: 8px; spacing: 0px;
+        Setting {
+            label: "Постоянный уровень громкости"; icon: @image-url("icons/balance.svg");
+            toggle: true; checked: root.options.balance; usable: root.options.can-balance;
+            value: self.usable ? "" : "Недоступно";
+            activate => { root.action(PlayerAction.balance, self.checked ? 0 : 1); }
+        }
+        Setting {
+            label: "Усиление голоса"; icon: @image-url("icons/voice.svg");
+            toggle: true; checked: root.options.voice; usable: root.options.can-voice;
+            value: self.usable ? "" : "Недоступно";
+            activate => { root.action(PlayerAction.voice, self.checked ? 0 : 1); }
+        }
+        Setting {
+            label: "Профессиональное освещение"; icon: @image-url("icons/lighting.svg");
+            toggle: true; checked: root.lighting;
+            activate => { root.lighting = !root.lighting; }
+        }
         Setting {
             label: "Звуковая дорожка"; icon: @image-url("icons/audio.svg");
             usable: root.audio-tracks.length > 0;
@@ -77,6 +112,10 @@ export component PlayerMenu inherits Rectangle {
         Setting {
             label: "Перевод субтитров"; icon: @image-url("icons/translate.svg");
             value: "Яндекс"; activate => { root.page = Page.translate; }
+        }
+        Setting {
+            label: "Автовыключение"; icon: @image-url("icons/sleep.svg");
+            value: root.timers[root.options.sleep]; activate => { root.page = Page.sleep; }
         }
         Setting {
             label: "Скорость воспроизведения"; icon: @image-url("icons/speed.svg");
@@ -109,11 +148,11 @@ export component PlayerMenu inherits Rectangle {
         }
         list := ListView {
             x: 8px; y: 51px; height: parent.height - 59px;
-            width: parent.width - (root.count * 44px > self.height ? 24px : 16px);
+            width: parent.width - (root.count * root.row-height > self.height ? 24px : 16px);
             horizontal-scrollbar-policy: always-off;
             vertical-scrollbar-policy: always-off;
             for i in root.count: Rectangle {
-                width: list.visible-width; height: 44px;
+                width: list.visible-width; height: root.row-height;
                 background: item.has-hover ? #ffffff1f : transparent;
                 accessible-role: button; accessible-label: option.text;
                 accessible-action-default => { self.choose(); }
@@ -121,7 +160,7 @@ export component PlayerMenu inherits Rectangle {
                     if root.seeking {
                         root.action(PlayerAction.seek,root.chapters[i].fraction);
                     } else {
-                        root.action(root.page == Page.speed ? PlayerAction.speed :
+                        root.action(root.timer-list ? PlayerAction.sleep : root.page == Page.speed ? PlayerAction.speed :
                             root.page == Page.audio ? PlayerAction.audio : PlayerAction.subtitles, i);
                     }
                 }

@@ -2259,6 +2259,8 @@ dependencies = [
  "sha2",
  "slint",
  "slint-build",
+ "windows",
+ "windows-collections",
  "windows-sys 0.61.2",
  "zip",
 ]

@@ -13,6 +13,10 @@ mkdir -p "$out" target
 stage=$(mktemp -d "$PWD/target/Frame.XXXXXX")
 echo "Packaging in $stage"
 for group in FFmpeg VideoLAN; do test -f "$notices/$group/README.txt"; done
+for module in equalizer compressor; do
+    test -f "target/libvlc/macos/vlc/plugins/lib${module}_plugin.dylib"
+    if [[ ${3:-all} == all ]]; then test -f "target/libvlc/windows/tools/vlc/plugins/lib${module}_plugin.dll"; fi
+done
 
 copy_slice() {
     local src=$1 dest=$2 arch=$3

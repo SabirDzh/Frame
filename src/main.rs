@@ -8,6 +8,7 @@ mod hover;
 mod library;
 mod picker;
 mod playback;
+mod share;
 mod surfaces;
 mod timeline;
 mod translation;
@@ -29,6 +30,7 @@ use std::sync::mpsc;
 
 enum Request {
     Play(i64),
+    Note(playback::notes::Event),
     Translation(translation::Event),
     FollowingPage(u64, usize),
     FollowingPreview(u64, i64, String),
@@ -119,6 +121,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     let mini = MiniWindow::new()?;
+    playback::notes::bind(&window, tx.clone());
     translation::bind(&window, tx.clone());
     surfaces::bind(&window, &mini, tx.clone());
     let backdrop = tx.clone();
@@ -340,6 +343,12 @@ mod tests {
         assert_eq!((row[0], row[210], row[590], row[799]), (bg, bg, bg, bg));
         assert_eq!((row[240], row[560]), (picture, picture));
         assert_eq!(portrait.as_slice()[400], picture);
+        ui.set_lighting(false);
+        let dark = window.take_snapshot().unwrap();
+        assert_eq!(dark.as_slice()[300 * 800], Rgba8Pixel::new(0, 0, 0, 255));
+        assert_eq!(dark.as_slice()[300 * 800 + 400], picture);
+        ui.set_lighting(true);
+        assert_eq!(window.take_snapshot().unwrap().as_slice()[300 * 800], bg);
         let wide = render(240, 100);
         assert_eq!(wide.as_slice()[400], bg);
         assert_eq!(wide.as_slice()[450 * 800 + 400], picture);
@@ -441,6 +450,83 @@ mod tests {
             ]
         );
         actions.borrow_mut().clear();
+        // The extra group is above the scrubber and aligned to the right.
+        assert!(ui.get_video_fullscreen());
+        let shares = std::rc::Rc::new(std::cell::Cell::new(0));
+        let shared = shares.clone();
+        ui.on_share(move || shared.set(shared.get() + 1));
+        click(760., 498.);
+        assert_eq!(shares.get(), 1);
+        let edits = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sent = edits.clone();
+        ui.on_note(move |op, key, body| {
+            sent.borrow_mut()
+                .push((op, key.to_string(), body.to_string()))
+        });
+        use super::NoteAction as N;
+        ui.set_note_time("0:01".into());
+        ui.set_video_notes(
+            [super::TimedNote {
+                key: "11".into(),
+                time: "0:00".into(),
+                body: "Первая".into(),
+            }]
+            .as_slice()
+            .into(),
+        );
+        click(712., 498.);
+        assert!(ui.get_taking_notes());
+        let _ = window.take_snapshot().unwrap();
+        click(520., 465.);
+        for text in ["а", "f", " ", "1"] {
+            key(text.into());
+        }
+        key(Key::Return.into());
+        assert!(actions.borrow().is_empty());
+        assert_eq!(
+            edits.borrow().last(),
+            Some(&(N::Save, String::new(), "аf 1".into()))
+        );
+        ui.set_notes_revision(1);
+        advance(20);
+        click(715., 114.);
+        assert_eq!(ui.get_editing_note(), "11");
+        key(Key::Escape.into());
+        assert_eq!(ui.get_editing_note(), "");
+        click(755., 114.);
+        let _ = window.take_snapshot().unwrap();
+        click(685., 323.);
+        assert_eq!(
+            edits.borrow().last(),
+            Some(&(N::Remove, "11".into(), String::new()))
+        );
+        click(466., 115.);
+        assert_eq!(
+            edits.borrow().last(),
+            Some(&(N::Jump, "11".into(), String::new()))
+        );
+        key(Key::Escape.into());
+        assert!(!ui.get_taking_notes());
+        assert_eq!(edits.borrow().last().unwrap().0, N::Close);
+        ui.set_options(super::PlaybackOptions {
+            can_balance: true,
+            can_voice: true,
+            ..Default::default()
+        });
+        click(712., 572.);
+        click(750., 168.);
+        click(750., 216.);
+        click(750., 264.);
+        assert!(!ui.get_lighting());
+        click(750., 264.);
+        assert!(ui.get_lighting());
+        click(475., 456.);
+        click(638., 311.);
+        assert_eq!(
+            &actions.borrow()[..],
+            &[(A::Balance, 1.), (A::Voice, 1.), (A::Sleep, 3.)]
+        );
+        actions.borrow_mut().clear();
         // Opening the translation form is local. Text entry must not trigger player keys.
         let inspected = std::rc::Rc::new(std::cell::Cell::new(0));
         let visits = inspected.clone();
@@ -455,7 +541,7 @@ mod tests {
         });
         let options = if window.is_fullscreen() { 712. } else { 664. };
         click(options, 572.);
-        click(475., 456.);
+        click(475., 408.);
         slint::platform::update_timers_and_animations();
         assert!(ui.get_translating());
         assert_eq!(inspected.get(), 1);
@@ -547,6 +633,13 @@ mod tests {
         assert_ne!(settle().as_slice()[245 * 800 + 400], colors[1]);
         assert!(actions.borrow().is_empty());
         window.set_fullscreen(false);
+        let _ = window.take_snapshot().unwrap();
+        click(760., 498.);
+        assert_eq!(shares.get(), 1);
+        // A click in the same place in windowed mode reaches the picture.
+        advance(250);
+        assert_eq!(&*actions.borrow(), &[(A::Toggle, 0.)]);
+        actions.borrow_mut().clear();
         wheel(120., 145., -60.);
         assert_grid(&settle());
         key(Key::Escape.into());

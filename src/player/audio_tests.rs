@@ -68,8 +68,7 @@ fn check_tone(player: &VlcPlayer, sink: &Samples, expected: f64) {
     );
 }
 
-#[test]
-fn decodes_two_distinct_audio_tracks_and_mutes() {
+fn test_player() -> (common::Temp, Box<Samples>, VlcPlayer) {
     let temp = common::Temp::new();
     let sink = Box::new(Samples::new(Vec::with_capacity(RATE)));
     let mut player = VlcPlayer::new().unwrap();
@@ -91,6 +90,12 @@ fn decodes_two_distinct_audio_tracks_and_mutes() {
     std::fs::write(&file, include_bytes!("../../tests/fixtures/tones.mp4")).unwrap();
     player.open_file(&file, 0).unwrap();
     wait_until(&player, || !sink.lock().unwrap().is_empty());
+    (temp, sink, player)
+}
+
+#[test]
+fn decodes_two_distinct_audio_tracks_and_mutes() {
+    let (_temp, sink, mut player) = test_player();
     let tracks = player.audio_tracks();
     assert_eq!(tracks.len(), 2);
     check_tone(&player, &sink, 440.);
@@ -100,4 +105,35 @@ fn decodes_two_distinct_audio_tracks_and_mutes() {
     assert!(player.set_audio_track(tracks[1].id));
     wait_until(&player, || player.audio_track() == tracks[1].id);
     check_tone(&player, &sink, 880.);
+}
+
+#[test]
+fn audio_effects_change_real_pcm_and_switch_off_cleanly() {
+    let (_temp, sink, mut player) = test_player();
+    assert_eq!(player.audio_features(), (true, true));
+    let second = player.audio_tracks()[1].id;
+    assert!(player.set_audio_track(second));
+    wait_until(&player, || player.audio_track() == second);
+    check_tone(&player, &sink, 880.);
+    let measure = |player: &VlcPlayer| {
+        sleep(Duration::from_millis(330));
+        sink.lock().unwrap().clear();
+        wait_until(player, || sink.lock().unwrap().len() >= RATE / 5);
+        let s = sink.lock().unwrap();
+        (s.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>() / s.len() as f64).sqrt()
+    };
+    let original = measure(&player);
+    let volume = player.volume();
+    let mut readings = Vec::new();
+    for (level, voice) in [(true, false), (false, true), (true, true), (false, false)] {
+        assert!(player.set_audio_effects(level, voice));
+        let relative = measure(&player) / original;
+        eprintln!("880 Hz level={level} voice={voice} rms={relative:.3}");
+        readings.push(relative);
+        assert_eq!(player.volume(), volume);
+    }
+    assert!(readings[0] > 1.08);
+    assert!(readings[1] > 1.05);
+    assert!(readings[2] > readings[1]);
+    assert!((readings[3] - 1.).abs() < 0.08);
 }

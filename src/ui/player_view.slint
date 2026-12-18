@@ -1,3 +1,4 @@
+import { TimedNote, NoteAction, NotesPanel } from "notes.slint";
 import { TranslationPanel, Caption } from "translation.slint";
 import { EndActions } from "end_actions.slint";
 import { VideoData } from "feed.slint";
@@ -5,13 +6,15 @@ import { FollowingPanel } from "following.slint";
 import { PreciseSeek } from "precise_seek.slint";
 import { PlayerKeys } from "player_keys.slint";
 import { Theme } from "common.slint";
-import { PlayerAction, PlaybackInfo, Cue, PlayerButton, VolumeButton, SeekBar } from "player_controls.slint";
+import { PlayerAction, PlaybackOptions, PlaybackInfo, Cue, PlayerButton, VolumeButton, SeekBar } from "player_controls.slint";
 import { Page, PlayerMenu } from "player_menu.slint";
-export { PlayerAction, PlaybackInfo, Cue }
+export { PlayerAction, PlaybackOptions, PlaybackInfo, Cue }
 
 export component PlayerView inherits Rectangle {
     in property <string> video-title;
     in property <PlaybackInfo> info;
+    in property <PlaybackOptions> options;
+    in-out property <bool> lighting: true;
     in property <image> frame;
     in property <image> backdrop;
     in property <bool> has-frame;
@@ -35,10 +38,28 @@ export component PlayerView inherits Rectangle {
     in property <string> error;
     in property <[string]> audio-tracks;
     in property <[string]> subtitle-tracks;
+    in property <[TimedNote]> video-notes;
+    in property <string> note-time;
+    out property <string> editing-note;
+    in property <string> notes-error;
+    in property <bool> notes-busy;
+    in property <int> notes-revision;
+    callback note(NoteAction, string, string);
+    callback share();
     in property <[string]> sources;
     in property <string> translation-status;
     in property <bool> translation-busy;
     in property <string> caption;
+    out property <bool> taking-notes: root.page == Page.notes;
+    public function close-notes() {
+        if self.taking-notes {
+            self.editing-note = "";
+            self.note(NoteAction.close,"","");
+            self.page = Page.closed;
+            keys.focus();
+            self.wake();
+        }
+    }
     out property <bool> translating: root.page == Page.translate;
     callback inspect-captions();
     callback translate-captions(int,string,string);
@@ -65,13 +86,23 @@ export component PlayerView inherits Rectangle {
     private property <bool> autoplay;
     private property <int> last-sub: 1;
     private property <bool> awake: true;
-    private property <bool> showing: catalog || awake || back.hovered || toggle-list.hovered || pop.hovered || !info.playing || page != Page.closed || controls.has-hover || bar.hovering;
+    private property <bool> showing: catalog || awake || back.hovered || toggle-list.hovered || pop.hovered || tools.has-hover || !info.playing || page != Page.closed || controls.has-hover || bar.hovering;
     private property <bool> ready: has-frame && error == "";
-    out property <bool> needs-backdrop: self.visible && ready && !crop && canvas.gap > 0.1px;
+    out property <bool> needs-backdrop: self.visible && lighting && ready && !crop && canvas.gap > 0.1px;
     private property <bool> pulse;
     private property <bool> pause-mark;
     private property <bool> has-chapter: info.chapter >= 0 && info.chapter < chapters.length;
     background: Theme.bg;
+    private property <string> message;
+    public function notice(text: string) {
+        root.message = text;
+        hide-message.start();
+        hide-message.restart();
+    }
+    hide-message := Timer {
+        running: false; interval: 3200ms;
+        triggered => { self.stop(); root.message = ""; }
+    }
 
     public function activate() {
         self.deactivate();
@@ -81,6 +112,9 @@ export component PlayerView inherits Rectangle {
         self.wake();
     }
     public function deactivate() {
+        self.editing-note = "";
+        self.message = "";
+        hide-message.stop();
         self.refining = false;
         self.request-samples(-1,0,0);
         self.catalog = false;
@@ -103,7 +137,7 @@ export component PlayerView inherits Rectangle {
         root.wake();
     }
     function do(op:PlayerAction, value:float) {
-        if !self.visible || self.translating { return; }
+        if !self.visible || self.translating || self.taking-notes { return; }
         if self.catalog { self.set-catalog(false); }
         keys.focus();
         self.page = Page.closed;
@@ -128,7 +162,10 @@ export component PlayerView inherits Rectangle {
         if self.visible && self.page == Page.closed { self.wake(); }
         if self.visible && self.translating { delay.stop(); self.inspect-captions(); }
     }
-    changed full => { if self.visible { self.wake(); } }
+    changed full => {
+        if !self.full && self.taking-notes { self.close-notes(); }
+        if self.visible { self.wake(); }
+    }
     changed ready => { if self.visible && self.ready { self.wake(); } }
     idle := Timer {
         running: false; interval: 2600ms;
@@ -144,7 +181,7 @@ export component PlayerView inherits Rectangle {
         triggered => { self.stop(); root.pulse = false; }
     }
     keys := PlayerKeys {
-        active: root.visible && !root.translating && !root.refining;
+        active: root.visible && !root.translating && !root.taking-notes && !root.refining;
         info: root.info;
         audio-count: root.audio-tracks.length;
         sub-count: root.subtitle-tracks.length;
@@ -251,7 +288,7 @@ export component PlayerView inherits Rectangle {
             }
             pop := PlayerButton {
                 x: parent.width - 57px; y: parent.height * 0.66 - self.height / 2;
-                visible: root.ready; usable: root.ready; standalone: true;
+                visible: root.ready && root.page == Page.closed; usable: root.ready; standalone: true;
                 border-radius: 6px; border-width: 1px; border-color: #ffffff22;
                 icon: @image-url("icons/pip.svg"); name: "Картинка в картинке (I)";
                 align-right: true; activate => { root.do(PlayerAction.pip,0); }
@@ -259,6 +296,25 @@ export component PlayerView inherits Rectangle {
             Rectangle {
                 height: 128px; y: parent.height - self.height - root.rise;
                 background: @linear-gradient(180deg,#00000000,#00000045 55%,#00000085);
+            }
+            // The fullscreen action group shares the right edge of the
+            // transport controls and leaves the entire timeline draggable.
+            tools := TouchArea {
+                visible: root.full && root.ready && root.page == Page.closed && !root.catalog;
+                width: 104px; height: 40px;
+                x: parent.width - self.width - 12px; y: parent.height - 122px;
+                pointer-event(e) => { if e.kind == PointerEventKind.move { root.wake(); } }
+                Rectangle { border-radius: 20px; background: #00000064; }
+                PlayerButton {
+                    x: 8px; align-right: true; icon: @image-url("icons/notes.svg"); name: "Заметки";
+                    activate => {
+                        delay.stop(); root.page = Page.notes; root.note(NoteAction.open,"","");
+                    }
+                }
+                PlayerButton {
+                    x: 56px; align-right: true; icon: @image-url("icons/share.svg"); name: "Поделиться"; on-press: true;
+                    activate => { delay.stop(); root.wake(); root.share(); }
+                }
             }
             controls := TouchArea {
                 y: parent.height - 50px - root.rise; height: 50px;
@@ -307,6 +363,7 @@ export component PlayerView inherits Rectangle {
                     jump := TouchArea { mouse-cursor: pointer; clicked => { link.open(); } }
                 }
                 buttons := Rectangle {
+                    visible: !root.taking-notes;
                     width: root.full ? 200px : 248px; height: 40px;
                     x: parent.width - self.width - 12px; y: 2px;
                     background: #00000064; border-radius: 20px;
@@ -412,16 +469,32 @@ export component PlayerView inherits Rectangle {
         submit(index,lang,key) => { root.translate-captions(index,lang,key); }
         cancel => { root.cancel-translation(); root.finish-translation(); }
     }
-    if root.page != Page.closed && !root.translating: TouchArea {
+    if root.taking-notes: NotesPanel {
+        entries: root.video-notes; current-time: root.note-time;
+        edit-key <=> root.editing-note;
+        error: root.notes-error; busy: root.notes-busy; revision: root.notes-revision;
+        note(op,key,body) => { root.note(op,key,body); }
+        close-panel => { root.close-notes(); }
+    }
+    if root.page != Page.closed && !root.translating && !root.taking-notes: TouchArea {
             clicked => { root.page = Page.closed; root.wake(); }
             PlayerMenu {
                 x: root.page == Page.chapters ? 12px : parent.width - self.width - 12px;
                 y: parent.height - 64px - self.height;
                 available-height: parent.height - 76px - root.title-inset;
-                page <=> root.page; info: root.info;
+                page <=> root.page; info: root.info; options: root.options; lighting <=> root.lighting;
                 has-next: root.has-next; chapters: root.chapters;
                 audio-tracks: root.audio-tracks; subtitle-tracks: root.subtitle-tracks;
-                action(op,v) => { root.do(op,v); }
+                action(op,v) => {
+                    if op == PlayerAction.balance || op == PlayerAction.voice { root.action(op,v); }
+                    else { root.do(op,v); }
+                }
             }
+    }
+    if root.message != "": Rectangle {
+        y: max(root.title-inset, 60px); height: 40px;
+        width: min(parent.width - 32px, message-label.preferred-width + 36px);
+        background: Theme.popup; border-radius: 20px;
+        message-label := Text { text: root.message; font-size: 14px; color: white; }
     }
 }

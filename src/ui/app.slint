@@ -1,11 +1,13 @@
+import { TimedNote, NoteAction } from "notes.slint";
+export { TimedNote, NoteAction }
 import { MiniWindow } from "mini_player.slint";
 export { MiniWindow }
 import { IndexStatus, ScanCenter } from "index_status.slint";
 import { Theme, Sections, IconAction } from "common.slint";
 import { WindowControls } from "window_controls.slint";
 import { UpdatePanel } from "updates.slint";
-import { PlayerAction, PlayerView, PlaybackInfo, Cue } from "player_view.slint";
-export { PlayerAction, PlaybackInfo, Cue }
+import { PlayerAction, PlayerView, PlaybackOptions, PlaybackInfo, Cue } from "player_view.slint";
+export { PlayerAction, PlaybackOptions, PlaybackInfo, Cue }
 import { Feed, VideoData } from "feed.slint";
 import { FolderData, Crumb, Breadcrumbs, Picker } from "folders.slint";
 export { VideoData, FolderData, Crumb }
@@ -95,6 +97,8 @@ export component AppWindow inherits Window {
     private property <bool> margins: pip ? mini-margins : player.needs-backdrop;
     changed margins => { root.backdrop-needed(root.margins); }
     in property <PlaybackInfo> playback;
+    in property <PlaybackOptions> options;
+    in-out property <bool> lighting <=> player.lighting;
     in property <string> player-title;
     in property <string> player-error;
     in property <image> player-frame;
@@ -110,16 +114,29 @@ export component AppWindow inherits Window {
     callback request-samples(float, float, int, float);
     in property <[string]> audio-tracks;
     in property <[string]> subtitle-tracks;
+    in property <[TimedNote]> video-notes;
+    in property <string> note-time;
+    out property <string> editing-note: player.editing-note;
+    in property <string> notes-error;
+    in property <bool> notes-busy;
+    in property <int> notes-revision;
+    callback note(NoteAction, string, string);
+    callback share();
     in property <[string]> sources;
     in property <string> translation-status;
     in property <bool> translation-busy;
     in property <string> caption;
+    in property <string> media-token;
+    in property <bool> share-busy;
+    out property <bool> taking-notes: player.taking-notes;
+    public function close-notes() { player.close-notes(); }
     out property <bool> translating: player.translating;
     out property <bool> refining: player.refining;
     callback inspect-captions();
     callback translate-captions(int,string,string);
     callback cancel-translation();
     public function translation-done() { player.finish-translation(); }
+    public function notice(message: string) { player.notice(message); }
     in-out property <bool> in-player;
     in-out property <bool> pip;
     private property <bool> watching: in-player && !pip;
@@ -490,7 +507,7 @@ export component AppWindow inherits Window {
     player := PlayerView {
         visible: root.watching;
         title-inset: root.title-height;
-        info: root.playback; video-title: root.player-title;
+        info: root.playback; options: root.options; video-title: root.player-title;
         frame: root.player-frame; backdrop: root.player-backdrop; has-frame: root.has-frame;
         following: root.following;
         play-following(key) => { root.play-following(key); }
@@ -502,6 +519,10 @@ export component AppWindow inherits Window {
         request-samples(at,step,radius) => { root.request-samples(at,step,radius,root.playback.seconds); }
         audio-tracks: root.audio-tracks; subtitle-tracks: root.subtitle-tracks;
         error: root.player-error;
+        video-notes: root.video-notes; note-time: root.note-time; notes-error: root.notes-error;
+        notes-busy: root.notes-busy; notes-revision: root.notes-revision;
+        note(op,key,body) => { root.note(op,key,body); }
+        share => { root.share(); }
         sources: root.sources; caption: root.caption;
         translation-status: root.translation-status; translation-busy: root.translation-busy;
         inspect-captions => { root.inspect-captions(); }

@@ -89,6 +89,15 @@ jobs:
           mkdir -p target/media-tools target/libvlc
           ditto "$runtime/Helpers" target/media-tools/macos
           ditto "$runtime/Frameworks" target/libvlc/macos
+          # v0.1.1 didn't include the dynamics compressor. Extract only that
+          # module from the exact same, checksum-pinned VideoLAN release.
+          curl --fail --location --retry 3 --proto '=https' --proto-redir '=https' \
+            -o vlc.dmg https://download.videolan.org/pub/videolan/vlc/3.0.24/macosx/vlc-3.0.24-universal.dmg
+          echo "2c8e89f7f42e53c2fb0e87b6dfa39b49f1364b25080aaa2e476ac74c0d7beb3c  vlc.dmg" | shasum -a 256 -c -
+          mountpoint=$(mktemp -d)
+          hdiutil attach -nobrowse -readonly -mountpoint "$mountpoint" vlc.dmg
+          trap 'hdiutil detach "$mountpoint"' EXIT
+          cp "$mountpoint/VLC.app/Contents/MacOS/plugins/libcompressor_plugin.dylib" target/libvlc/macos/vlc/plugins/
           zsh scripts/package.zsh dist "$runtime/Resources" "$arch"
           ditto -x -k "dist/$PACKAGE.zip" "$RUNNER_TEMP/built"
           app="$RUNNER_TEMP/built/Frame.app"
@@ -117,6 +126,10 @@ jobs:
           foreach ($dir in 'tools', 'FFmpeg', 'VideoLAN') {
             Copy-Item "$runtime\$dir" $stage -Recurse
           }
+          curl.exe --fail --location --retry 3 --proto '=https' --proto-redir '=https' -o vlc.7z https://download.videolan.org/pub/videolan/vlc/3.0.24/win64/vlc-3.0.24-win64.7z
+          if ((Get-FileHash vlc.7z -Algorithm SHA256).Hash -ne '1ed59c09152e78aff84663fa76efab26057716576db74332858810e5ef54ae1f') { throw 'VLC archive SHA-256 mismatch' }
+          7z e vlc.7z 'vlc-3.0.24/plugins/audio_filter/libcompressor_plugin.dll' "-o$stage\tools\vlc\plugins" -y
+          if (!(Test-Path "$stage\tools\vlc\plugins\libcompressor_plugin.dll")) { throw 'Missing VLC compressor' }
           $env:LVL_TEST_TOOLS = "$stage\tools"
           $env:LVL_TEST_VLC = $stage
           cargo build --frozen --release

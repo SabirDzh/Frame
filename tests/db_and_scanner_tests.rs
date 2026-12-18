@@ -696,3 +696,41 @@ fn older_catalog_gains_natural_order_without_losing_previews_or_history() {
         1
     );
 }
+
+#[test]
+fn timed_notes_keep_their_video_time_and_text_across_scans() {
+    let dir = Temp::new();
+    let path = dir.path().join("notes.sqlite");
+    let db = Db::open(&path).unwrap();
+    let a = db.upsert_scanned_file("a.mp4", 12, 1).unwrap();
+    let b = db.upsert_scanned_file("b.mp4", 12, 1).unwrap();
+    let title = "Это 100% 'пример'_\nВторая строка";
+    let last = db.add_note(a, 91_321, title).unwrap();
+    let first = db.add_note(a, 0, " Сначала ").unwrap();
+    let same_time = db.add_note(a, 0, "Дальше").unwrap();
+    assert!(db.add_note(a, -1, "Ошибка").is_err());
+    assert!(db.add_note(a, 1, "   ").is_err());
+    assert!(db.edit_note(a, first, &"я".repeat(4097)).is_err());
+    assert!(db.edit_note(b, last, "Не тот ролик").is_err());
+    assert!(db.delete_note(b, last).is_err());
+    assert!(db.notes(b).unwrap().is_empty());
+    assert_eq!(db.notes(a).unwrap()[0].body, "Сначала");
+    db.edit_note(a, first, "Новый текст").unwrap();
+    drop(db);
+    let db = Db::open(&path).unwrap();
+    let videos = dir.path().join("Видео");
+    std::fs::create_dir(&videos).unwrap();
+    std::fs::write(videos.join("a.mp4"), [0; 12]).unwrap();
+    assert_eq!(scan_directory(&videos, &db).unwrap().matched, 1);
+    let notes = db.notes(a).unwrap();
+    assert_eq!(
+        notes.iter().map(|n| n.id).collect::<Vec<_>>(),
+        [first, same_time, last]
+    );
+    assert_eq!(notes[0].body, "Новый текст");
+    assert_eq!(notes[2].body, title);
+    assert_eq!(notes[2].position_ms, 91_321);
+    db.delete_note(a, first).unwrap();
+    assert_eq!(db.notes(a).unwrap().len(), 2);
+    assert!(db.delete_note(a, first).is_err());
+}

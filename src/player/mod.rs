@@ -185,6 +185,15 @@ impl VlcPlayer {
             c"--no-playlist-autostart",
             c"--no-input-record-native",
         ];
+        if !preview && api.filters.is_some() {
+            args.extend([
+                c"--compressor-threshold=-22",
+                c"--compressor-makeup-gain=5",
+                c"--compressor-ratio=3",
+                c"--compressor-attack=8",
+                c"--compressor-release=220",
+            ]);
+        }
         if preview {
             args.extend([c"--no-audio", c"--no-spu", c"--avcodec-threads=1"]);
         }
@@ -333,6 +342,50 @@ impl VlcPlayer {
     pub fn volume(&self) -> i32 {
         unsafe { (self.api.audio_get_volume)(self.player) }
     }
+    pub fn audio_features(&self) -> (bool, bool) {
+        (self.api.filters.is_some(), self.api.voice_available)
+    }
+
+    /// Keep the system mixer and the user's volume untouched. VLC copies
+    /// the EQ bands immediately. Applying an EQ also resets the filter chain.
+    pub fn set_audio_effects(&mut self, level: bool, voice: bool) -> bool {
+        if (voice && !self.api.voice_available) || (level && self.api.filters.is_none()) {
+            return false;
+        }
+        // SAFETY: all operations use the same live VLC player and a private
+        // equalizer that is released after the settings have been copied.
+        unsafe {
+            let eq = if voice {
+                (self.api.audio_equalizer_new)()
+            } else {
+                ptr::null_mut()
+            };
+            if voice && eq.is_null() {
+                return false;
+            }
+            // VLC's 10 bands, 60 Hz to 16 kHz. Emphasize speech around 1–3 kHz.
+            let bands = [-5., -4., -1., 2., 4., 5., 2., -1., -3., -4.];
+            // VLC 3's EQ scales input by 0.25 (flat preset +12 dB). Leave
+            // 3 dB of that gain unused to make room for the presence boost.
+            let ready = !voice
+                || ((self.api.audio_equalizer_set_preamp)(eq, 9.) == 0
+                    && bands.iter().enumerate().all(|(i, db)| {
+                        (self.api.audio_equalizer_set_amp_at_index)(eq, *db, i as u32) == 0
+                    }));
+            let applied = ready && (self.api.media_player_set_equalizer)(self.player, eq) == 0;
+            if voice {
+                (self.api.audio_equalizer_release)(eq);
+            }
+            applied
+                && (!level
+                    || self
+                        .api
+                        .filters
+                        .as_ref()
+                        .is_some_and(|f| f.compress(self.player, voice)))
+        }
+    }
+
     pub fn set_volume(&mut self, v: i32) -> bool {
         unsafe { (self.api.audio_set_volume)(self.player, v.clamp(0, 100)) == 0 }
     }
