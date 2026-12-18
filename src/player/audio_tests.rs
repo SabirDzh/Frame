@@ -68,10 +68,9 @@ fn check_tone(player: &VlcPlayer, sink: &Samples, expected: f64) {
     );
 }
 
-fn test_player() -> (common::Temp, Box<Samples>, VlcPlayer) {
+fn test_player(mut player: VlcPlayer) -> (common::Temp, Box<Samples>, VlcPlayer) {
     let temp = common::Temp::new();
     let sink = Box::new(Samples::new(Vec::with_capacity(RATE)));
-    let mut player = VlcPlayer::new().unwrap();
     // SAFETY: the boxed sink outlives the player, and receive only takes
     // shared references to it. Drop stops LibVLC synchronously.
     unsafe {
@@ -89,13 +88,33 @@ fn test_player() -> (common::Temp, Box<Samples>, VlcPlayer) {
     let file = temp.path().join("tones.mp4");
     std::fs::write(&file, include_bytes!("../../tests/fixtures/tones.mp4")).unwrap();
     player.open_file(&file, 0).unwrap();
-    wait_until(&player, || !sink.lock().unwrap().is_empty());
+    wait_until(&player, || player.take_frame().is_some());
     (temp, sink, player)
 }
 
 #[test]
+fn card_preview_only_decodes_audio_on_request() {
+    let (_temp, sink, mut player) = test_player(VlcPlayer::new_card_preview().unwrap());
+    wait_until(&player, || player.position_ms() > 350);
+    assert_eq!(player.audio_track(), -1);
+    assert!(sink.lock().unwrap().is_empty());
+    let track = player.audio_tracks()[0].id;
+    assert!(player.set_audio_track(track));
+    check_tone(&player, &sink, 440.);
+    assert!(player.set_audio_track(-1));
+    wait_until(&player, || player.audio_track() == -1);
+    sleep(Duration::from_millis(150));
+    sink.lock().unwrap().clear();
+    let then = player.position_ms();
+    wait_until(&player, || player.position_ms() > then + 350);
+    assert!(sink.lock().unwrap().is_empty());
+    assert!(player.set_audio_track(track));
+    check_tone(&player, &sink, 440.);
+}
+
+#[test]
 fn decodes_two_distinct_audio_tracks_and_mutes() {
-    let (_temp, sink, mut player) = test_player();
+    let (_temp, sink, mut player) = test_player(VlcPlayer::new().unwrap());
     let tracks = player.audio_tracks();
     assert_eq!(tracks.len(), 2);
     check_tone(&player, &sink, 440.);
@@ -109,7 +128,7 @@ fn decodes_two_distinct_audio_tracks_and_mutes() {
 
 #[test]
 fn audio_effects_change_real_pcm_and_switch_off_cleanly() {
-    let (_temp, sink, mut player) = test_player();
+    let (_temp, sink, mut player) = test_player(VlcPlayer::new().unwrap());
     assert_eq!(player.audio_features(), (true, true));
     let second = player.audio_tracks()[1].id;
     assert!(player.set_audio_track(second));

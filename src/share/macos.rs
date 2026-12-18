@@ -31,7 +31,7 @@ pub fn prepare(file: PathBuf) -> Option<CString> {
     CString::new(file.as_os_str().as_bytes()).ok()
 }
 
-pub fn show(window: &Window, path: CString) -> bool {
+pub fn show(window: &Window, path: CString, card: Option<(f32, f32)>) -> bool {
     let Ok(handle) = window.window_handle() else {
         return false;
     };
@@ -96,14 +96,13 @@ pub fn show(window: &Window, path: CString) -> bool {
         }
         objc_setAssociatedObject(view, &PICKER, picker, 1); // OBJC_ASSOCIATION_RETAIN_NONATOMIC
         zero(picker, sel_registerName(c"autorelease".as_ptr()));
-        let y = if flipped(view, sel_registerName(c"isFlipped".as_ptr())) != 0 {
-            size.height - 122.
-        } else {
-            82.
-        };
+        let (x, y) = card
+            .map(|(x, y)| (f64::from(x), f64::from(y)))
+            .unwrap_or((size.width - 40., size.height - 102.));
+        let flipped = flipped(view, sel_registerName(c"isFlipped".as_ptr())) != 0;
         let anchor = Rect {
-            x: size.width - 60.,
-            y,
+            x: x - 20.,
+            y: if flipped { y } else { size.height - y } - 20.,
             width: 40.,
             height: 40.,
         };

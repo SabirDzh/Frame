@@ -6,6 +6,7 @@ import { FolderTile, FolderData } from "folders.slint";
 
 export struct VideoData {
     key: string,
+    relative: string,
     title: string,
     folder: string,
     duration: string,
@@ -16,10 +17,57 @@ export struct VideoData {
     fraction: float,
 }
 
+export enum PreviewControl { audio, subtitles }
+export struct PreviewTracks {
+    has-audio: bool,
+    has-subtitles: bool,
+    audio: bool,
+    subtitles: bool,
+}
+
+component PreviewButton inherits TouchArea {
+    in property <image> icon;
+    in property <string> label;
+    in property <bool> available;
+    in property <bool> active;
+    callback toggle();
+    height: self.width;
+    mouse-cursor: available ? MouseCursor.pointer : MouseCursor.default;
+    accessible-role: button; accessible-label: label;
+    accessible-action-default => { if self.available { self.toggle(); } }
+    // Consume the click even when this video lacks the track.
+    clicked => { if self.available { self.toggle(); } }
+    Rectangle {
+        border-radius: self.width / 2;
+        background: root.has-hover ? #00000078 : transparent;
+        opacity: !root.available ? 0.46 : root.pressed ? 0.75 : 1;
+        Image {
+            width: glyph.width; height: glyph.height; y: glyph.y + 1px;
+            source: root.icon; colorize: #0000008c;
+        }
+        glyph := Image {
+            width: min(24px, parent.width - 10px); height: self.width;
+            source: root.icon;
+        }
+        if root.active: Rectangle {
+            y: glyph.y + glyph.height; width: glyph.width - 4px; height: 3px;
+            border-radius: 2px; background: Theme.accent;
+        }
+    }
+    if root.has-hover: Rectangle {
+        x: -self.width - 3px; width: tip.preferred-width + 18px; height: 27px;
+        border-radius: 7px; background: #101010e8;
+        tip := Text { text: root.label; font-size: 12px; color: white; }
+    }
+}
+
 component VideoTile inherits Rectangle {
     callback play();
     callback hover(string,bool);
     callback seek(float);
+    callback toggle(PreviewControl);
+    callback more(string, length, length);
+    in property <PreviewTracks> tracks;
     in property <image> hover-image;
     in property <float> hover-duration;
     in property <float> hover-elapsed;
@@ -63,7 +111,9 @@ component VideoTile inherits Rectangle {
         if root.video.ready || root.live: Image {
             width: parent.width; height: parent.height;
             source: root.live ? root.hover-image : root.video.preview;
-            image-fit: cover;
+            // Embedded captions are part of the frame. Keep the whole
+            // image on captioned clips, including when toggling CC.
+            image-fit: root.live && root.tracks.has-subtitles ? contain : cover;
         }
         if !root.video.ready && !root.live: Rectangle {
             Image {
@@ -104,7 +154,9 @@ component VideoTile inherits Rectangle {
         }
         if root.live: Rectangle {
             y: parent.height - 70px; height: 70px;
-            background: @linear-gradient(180deg, #00000000, #000000c4);
+            background: root.tracks.subtitles ?
+                @linear-gradient(180deg, #00000000 50%, #0000009c) :
+                @linear-gradient(180deg, #00000000, #000000c4);
             Rectangle {
                 height: 23px; width: time.preferred-width + 16px; border-radius: 12px;
                 y: root.hover-duration > 0 ? 19px : 37px;
@@ -139,6 +191,11 @@ component VideoTile inherits Rectangle {
                 }
             }
         }
+        if root.live: Rectangle {
+            x: parent.width - self.width; y: 0px;
+            width: 82px; height: min(108px, parent.height - 30px);
+            background: @radial-gradient(circle, #00000048, #00000000);
+        }
         if !root.live && root.video.fraction > 0: Rectangle {
             x: 10px; width: parent.width - 20px; height: 4px; y: parent.height - 10px;
             border-radius: 2px; background: #ffffff60;
@@ -152,7 +209,7 @@ component VideoTile inherits Rectangle {
         }
     }
     Text {
-        x: 1px; y: art.height + 11px; width: root.width - 2px; height: 21px;
+        x: 1px; y: art.height + 11px; width: root.width - 35px; height: 21px;
         text: root.video.title; color: Theme.fg; font-size: 16px; font-weight: 600;
         overflow: elide;
     }
@@ -179,6 +236,43 @@ component VideoTile inherits Rectangle {
             }
         }
         clicked => { if !root.seek-press { root.play(); } }
+        if root.live: Rectangle {
+            x: parent.width - self.width - 6px; y: 6px;
+            width: min(42px, (art.height - 60px) / 2); height: self.width * 2;
+            PreviewButton {
+                y: 0px; width: parent.width;
+                icon: self.active ? @image-url("icons/volume.svg") : @image-url("icons/muted.svg");
+                available: root.tracks.has-audio; active: root.tracks.audio;
+                label: !self.available ? "Нет звуковой дорожки" : self.active ? "Выключить звук" : "Включить звук";
+                toggle => { root.toggle(PreviewControl.audio); }
+            }
+            PreviewButton {
+                y: parent.width; width: parent.width;
+                icon: @image-url("icons/preview-cc.svg");
+                available: root.tracks.has-subtitles; active: root.tracks.subtitles;
+                label: !self.available ? "Нет субтитров" : self.active ? "Выключить субтитры" : "Включить субтитры";
+                toggle => { root.toggle(PreviewControl.subtitles); }
+            }
+        }
+        dots := TouchArea {
+            visible: root.video.key != "";
+            x: parent.width - self.width; y: art.height + 5px;
+            width: 34px; height: 34px; mouse-cursor: MouseCursor.pointer;
+            accessible-role: button; accessible-label: "Меню видео «" + root.video.title + "»";
+            function open-menu() {
+                root.more(root.video.relative, self.absolute-position.x + self.width / 2, self.absolute-position.y + self.height / 2);
+            }
+            accessible-action-default => { self.open-menu(); }
+            clicked => { self.open-menu(); }
+            Rectangle {
+                border-radius: 17px;
+                background: dots.pressed ? Theme.hover : dots.has-hover ? Theme.panel : transparent;
+                for dot in 3: Rectangle {
+                    y: 8px + dot * 7px; width: 4px; height: 4px;
+                    border-radius: 2px; background: Theme.fg;
+                }
+            }
+        }
     }
 }
 
@@ -191,6 +285,9 @@ export component Feed inherits Rectangle {
     in property <bool> preview-enabled;
     callback hover-video(string);
     callback hover-seek(string, float);
+    in property <PreviewTracks> hover-tracks;
+    callback hover-toggle(string, PreviewControl);
+    callback more(string, length, length);
     private property <string> requested;
     function set-hover(key:string) {
         if self.requested != key {
@@ -234,6 +331,9 @@ export component Feed inherits Rectangle {
                     hover-image: root.hover-image;
                     hover-duration: root.hover-duration;
                     hover-elapsed: root.hover-elapsed;
+                    tracks: root.hover-tracks;
+                    toggle(control) => { root.hover-toggle(self.video.key, control); }
+                    more(path, x, y) => { root.more(path, x, y); }
                     seek(fraction) => { root.hover-seek(self.video.key, fraction); }
                     hover(key,on) => {
                         if on { root.set-hover(key); }

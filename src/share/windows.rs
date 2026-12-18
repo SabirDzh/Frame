@@ -66,7 +66,8 @@ pub fn prepare(path: PathBuf) -> Option<AgileReference<StorageFile>> {
     AgileReference::new(&file).ok()
 }
 
-pub fn show(window: &Window, file: AgileReference<StorageFile>) -> bool {
+// WinRT anchors the picker to an HWND, not to an individual button.
+pub fn show(window: &Window, file: AgileReference<StorageFile>, _card: Option<(f32, f32)>) -> bool {
     let Ok(handle) = window.window_handle() else {
         return false;
     };

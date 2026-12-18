@@ -9,9 +9,9 @@ import { UpdatePanel } from "updates.slint";
 import { PreviewSettingsPanel } from "preview_settings.slint";
 import { PlayerAction, PlayerView, PlaybackOptions, PlaybackInfo, Cue } from "player_view.slint";
 export { PlayerAction, PlaybackOptions, PlaybackInfo, Cue }
-import { Feed, VideoData } from "feed.slint";
+import { Feed, VideoData, PreviewTracks, PreviewControl } from "feed.slint";
 import { FolderData, Crumb, Breadcrumbs, Picker } from "folders.slint";
-export { VideoData, FolderData, Crumb }
+export { VideoData, FolderData, Crumb, PreviewTracks, PreviewControl }
 
 // Only a transition requested by the player may be undone by the player.
 enum VideoDisplay { inherit-window, embedded, owns-screen }
@@ -89,6 +89,17 @@ export component AppWindow inherits Window {
     callback rescan();
     callback hover-video(string);
     callback hover-seek(string, float);
+    callback hover-toggle(string, PreviewControl);
+    in property <PreviewTracks> hover-tracks;
+    callback share-card(string, length, length);
+    in property <string> catalog-token;
+    private property <string> card-path;
+    private property <length> card-x;
+    private property <length> card-y;
+    private property <bool> allow-card-menu: ready && library-focused && !self.minimized && !watching &&
+        !choosing && !updates-open && !sorting && !preview-settings-open;
+    changed allow-card-menu => { if !allow-card-menu { card-path = ""; } }
+    public function dismiss-card-menu() { card-path = ""; }
     callback save-preview-settings(bool, bool);
     in property <bool> preview-autoplay;
     in property <bool> library-focused: true;
@@ -145,7 +156,15 @@ export component AppWindow inherits Window {
     callback translate-captions(int,string,string);
     callback cancel-translation();
     public function translation-done() { player.finish-translation(); }
-    public function notice(message: string) { player.notice(message); }
+    private property <string> library-message;
+    public function notice(message: string) {
+        if self.watching { player.notice(message); }
+        else { self.library-message = message; dismiss-message.restart(); }
+    }
+    dismiss-message := Timer {
+        interval: 3s; running: false;
+        triggered => { self.stop(); root.library-message = ""; }
+    }
     in-out property <bool> in-player;
     in-out property <bool> pip;
     private property <bool> watching: in-player && !pip;
@@ -186,6 +205,7 @@ export component AppWindow inherits Window {
     }
     function refresh() {
         search-delay.stop();
+        self.dismiss-card-menu();
         self.query(self.section, self.directory, self.search, self.title-order);
     }
     function open-picker() {
@@ -242,6 +262,10 @@ export component AppWindow inherits Window {
     surface := FocusScope {
         key-pressed(event) => {
             if root.watching { return reject; }
+            if root.card-path != "" {
+                if event.text == Key.Escape { root.dismiss-card-menu(); }
+                return accept;
+            }
             if root.preview-settings-open {
                 if event.text == Key.Escape { root.preview-settings-open = false; }
                 return accept;
@@ -390,9 +414,17 @@ export component AppWindow inherits Window {
         y: root.tab-top + (root.nested ? 160px : 112px);
         height: parent.height - self.y;
         cards: root.cards; folders: root.folders;
-        preview-enabled: root.preview-autoplay && root.library-focused && !root.preview-settings-open && self.visible && !root.offline &&
-            !root.choosing && !root.updates-open && !root.sorting && !root.minimized && !root.in-player;
+        preview-enabled: root.preview-autoplay && root.allow-card-menu && root.card-path == "" && !root.offline && !root.in-player;
         hover-id: root.hover-id; hover-image: root.hover-image;
+        hover-tracks: root.hover-tracks;
+        hover-toggle(key, control) => { root.hover-toggle(key, control); }
+        more(path, x, y) => {
+            if root.allow-card-menu {
+                surface.focus();
+                root.card-x = x; root.card-y = y;
+                root.card-path = path;
+            }
+        }
         hover-duration: root.hover-duration; hover-elapsed: root.hover-elapsed;
         hover-video(key) => { root.hover-video(key); }
         hover-seek(key, fraction) => { root.hover-seek(key, fraction); }
@@ -503,6 +535,43 @@ export component AppWindow inherits Window {
         }
     }
 
+    if root.card-path != "" && root.allow-card-menu: Rectangle {
+        TouchArea { clicked => { root.dismiss-card-menu(); } }
+        Rectangle {
+            width: 194px; height: 56px;
+            x: clamp(root.card-x - self.width + 17px, 10px, parent.width - self.width - 10px);
+            y: root.card-y + 23px + self.height < parent.height ?
+                root.card-y + 19px : root.card-y - 19px - self.height;
+            background: #282828; border-radius: 12px;
+            drop-shadow-color: #00000070; drop-shadow-blur: 16px; drop-shadow-offset-y: 4px;
+            Rectangle {
+                x: 5px; y: 6px; width: parent.width - 10px; height: parent.height - 12px;
+                border-radius: 8px; background: share-hit.has-hover ? #ffffff18 : transparent;
+                opacity: root.share-busy ? 0.5 : 1;
+                Image { x: 11px; width: 24px; height: 24px; source: @image-url("icons/share.svg"); }
+                Text { x: 48px; text: "Поделиться"; font-size: 15px; font-weight: 500; color: Theme.fg; }
+                share-hit := TouchArea {
+                    accessible-role: button; accessible-label: "Поделиться";
+                    mouse-cursor: pointer;
+                    function activate() {
+                        if !root.share-busy {
+                            root.share-card(root.card-path, root.card-x, root.card-y);
+                            root.dismiss-card-menu();
+                        }
+                    }
+                    accessible-action-default => { self.activate(); }
+                    pointer-event(e) => {
+                        if e.button == PointerEventButton.left && e.kind == PointerEventKind.down { self.activate(); }
+                    }
+                }
+            }
+        }
+    }
+    if root.library-message != "" && !root.watching: Rectangle {
+        width: message.preferred-width + 36px; height: 40px;
+        y: parent.height - self.height - 26px; border-radius: 20px; background: #303030;
+        message := Text { text: root.library-message; font-size: 14px; color: Theme.fg; }
+    }
     if root.sorting && root.ready && !root.warning: Rectangle {
         TouchArea { clicked => { root.sorting = false; } }
         Rectangle {

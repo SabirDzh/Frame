@@ -1,6 +1,6 @@
-//! One silent, full-length inline player on the library thread. No sound,
-//! external subtitle lookup, thumbnail generation or second simultaneous decoder.
-use super::AppWindow;
+//! One full-length inline player on the library thread. Each card starts
+//! with both tracks off. Never search for external media or start a second player.
+use super::{AppWindow, PreviewControl, PreviewTracks};
 use local_video_library::{
     db::{Db, DbError, SavedLibraryRoot},
     player::{self, State, VlcPlayer},
@@ -55,6 +55,8 @@ pub struct Hover {
     seek_started: Option<Instant>,
     opened: Instant,
     last: Option<Instant>,
+    tracks: PreviewTracks,
+    checked_tracks: Option<Instant>,
     queued: Arc<AtomicBool>,
 }
 
@@ -76,7 +78,7 @@ impl Hover {
             .position_ms
             .filter(|&p| p > 0 && row.duration_ms.is_none_or(|d| d <= 0 || p < d))
             .unwrap_or(0);
-        let mut engine = VlcPlayer::new_preview()?;
+        let mut engine = VlcPlayer::new_card_preview()?;
         engine.open_file(&source, position)?;
         Ok(Self {
             id,
@@ -88,8 +90,49 @@ impl Hover {
             seek_started: (position > 0).then(Instant::now),
             opened: Instant::now(),
             last: None,
+            tracks: PreviewTracks::default(),
+            checked_tracks: None,
             queued: Arc::default(),
         })
+    }
+
+    fn refresh_tracks(&mut self, now: Instant) {
+        // Streams in a transport stream may arrive after the first frame.
+        // Avoid allocating track descriptions on every video frame.
+        if self
+            .checked_tracks
+            .is_none_or(|t| now.duration_since(t) >= Duration::from_secs(2))
+        {
+            self.tracks.has_audio = !self.engine.audio_tracks().is_empty();
+            self.tracks.has_subtitles = self.engine.subtitle_tracks().iter().any(|t| t.id >= 0);
+            self.checked_tracks = Some(now);
+        }
+        self.tracks.audio = self.engine.audio_track() >= 0;
+        self.tracks.subtitles = self.engine.subtitle_track() >= 0;
+    }
+
+    pub fn toggle(&mut self, id: i64, control: PreviewControl) {
+        if self.id != id || self.last.is_none() || self.engine.is_ended() {
+            return;
+        }
+        match control {
+            PreviewControl::Audio => {
+                if self.engine.audio_track() >= 0 {
+                    self.engine.set_audio_track(-1);
+                } else if let Some(track) = self.engine.audio_tracks().first() {
+                    self.engine.set_audio_track(track.id);
+                }
+            }
+            PreviewControl::Subtitles => {
+                if self.engine.subtitle_track() >= 0 {
+                    self.engine.set_subtitle_track(-1);
+                } else if let Some(track) = self.engine.subtitle_tracks().iter().find(|t| t.id >= 0)
+                {
+                    self.engine.set_subtitle_track(track.id);
+                }
+            }
+        }
+        self.checked_tracks = None;
     }
 
     pub fn seek(&mut self, id: i64, fraction: f32) {
@@ -182,6 +225,8 @@ impl Hover {
             && let Some(frame) = self.engine.take_frame()
         {
             self.last = Some(now);
+            self.refresh_tracks(now);
+            let tracks = self.tracks.clone();
             let queued = self.queued.clone();
             queued.store(true, Ordering::Release);
             let id = self.id.to_string();
@@ -189,6 +234,7 @@ impl Hover {
             let duration = self.length as f32 / 1000.;
             if ui
                 .upgrade_in_event_loop(move |w| {
+                    w.set_hover_tracks(tracks);
                     w.set_hover_duration(duration);
                     w.set_hover_elapsed(elapsed);
                     w.set_hover_image(Image::from_rgba8(frame));
@@ -237,14 +283,132 @@ mod tests {
         assert!(watch.due(false));
     }
 
+    fn tools() -> MediaTools {
+        std::env::var_os("LVL_TEST_TOOLS")
+            .map(|dir| MediaTools::from_directory(Path::new(&dir)))
+            .unwrap_or_else(|| MediaTools::installed().unwrap())
+    }
+
+    #[test]
+    fn hover_tracks_start_off_toggle_only_on_current_card_and_reset() {
+        let dir = crate::common::Temp::new();
+        let name = "Видео.mkv";
+        let file = dir.path().join(name);
+        let tones = dir.path().join("tones.mp4");
+        let words = dir.path().join("words.mkv");
+        fs::write(&tones, include_bytes!("../tests/fixtures/tones.mp4")).unwrap();
+        fs::write(&words, include_bytes!("../tests/fixtures/words.mkv")).unwrap();
+        // A black image makes the actual subtitle pixels observable. Mark
+        // the first subtitle as default to exercise VLC's opt-in policy.
+        assert!(
+            Command::new(tools().ffmpeg)
+                .args([
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-protocol_whitelist",
+                    "file",
+                    "-threads",
+                    "1",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=black:size=640x360:rate=15:duration=12",
+                    "-protocol_whitelist",
+                    "file",
+                    "-threads",
+                    "1",
+                    "-i"
+                ])
+                .args([&tones])
+                .args(["-protocol_whitelist", "file", "-threads", "1", "-i"])
+                .args([&words])
+                .args([
+                    "-map",
+                    "0:v",
+                    "-map",
+                    "1:a",
+                    "-map",
+                    "2:s",
+                    "-c:v",
+                    "mpeg4",
+                    "-threads",
+                    "1",
+                    "-c:a",
+                    "copy",
+                    "-c:s",
+                    "copy",
+                    "-disposition:s:0",
+                    "default",
+                    "-n"
+                ])
+                .args([&file])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let root = volume::save_root(dir.path()).unwrap();
+        let db = Db::open(&dir.path().join("library.db")).unwrap();
+        let id = db
+            .upsert_scanned_file(name, fs::metadata(&file).unwrap().len() as i64, 0)
+            .unwrap();
+        let open = || {
+            let mut h = Hover::open(&db, &root, id, false).unwrap();
+            let start = Instant::now();
+            while h.last.is_none() || h.position < 350 {
+                assert!(h.tick(&db, &Weak::default()).unwrap());
+                assert!(start.elapsed() < Duration::from_secs(12));
+                thread::sleep(Duration::from_millis(25));
+            }
+            assert!(h.tracks.has_audio && h.tracks.has_subtitles);
+            assert!(!h.tracks.audio && !h.tracks.subtitles);
+            h
+        };
+        let mut h = open();
+        let frame_has_text = |h: &Hover| {
+            let start = Instant::now();
+            loop {
+                if let Some(frame) = h.engine.take_frame() {
+                    return frame.as_slice().iter().any(|pixel| pixel.r > 150);
+                }
+                assert!(start.elapsed() < Duration::from_secs(5));
+                thread::sleep(Duration::from_millis(15));
+            }
+        };
+        h.toggle(id + 1, PreviewControl::Subtitles);
+        h.toggle(id + 1, PreviewControl::Audio);
+        assert!(!frame_has_text(&h));
+        h.refresh_tracks(Instant::now());
+        assert!(!h.tracks.audio && !h.tracks.subtitles);
+        h.toggle(id, PreviewControl::Subtitles);
+        // Seek ahead to the next subtitle cue, bypassing any already
+        // demuxed packets from before the track was enabled.
+        h.engine.seek_ms(8700);
+        let start = Instant::now();
+        while !frame_has_text(&h) {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "missing subtitle pixels"
+            );
+        }
+        h.refresh_tracks(Instant::now());
+        assert!(!h.tracks.audio && h.tracks.subtitles);
+        h.toggle(id, PreviewControl::Subtitles);
+        thread::sleep(Duration::from_millis(300));
+        h.refresh_tracks(Instant::now());
+        assert!(!h.tracks.subtitles && !frame_has_text(&h));
+        h.toggle(id, PreviewControl::Subtitles);
+        drop(h);
+        drop(open());
+        assert_eq!(db.position(id).unwrap(), None);
+    }
+
     #[test]
     fn hover_full_length_seek_history_resume_and_disable() {
         let dir = crate::common::Temp::new();
         let name = "Проверка 01.mp4";
         let file = dir.path().join(name);
-        let tools = std::env::var_os("LVL_TEST_TOOLS")
-            .map(|dir| MediaTools::from_directory(Path::new(&dir)))
-            .unwrap_or_else(|| MediaTools::installed().unwrap());
+        let tools = tools();
         assert!(
             Command::new(tools.ffmpeg)
                 .args([
@@ -299,6 +463,7 @@ mod tests {
         };
         let mut h = Hover::open(&db, &root, id, true).unwrap();
         wait(&db, &mut h, |h| h.last.is_some() && h.length > 0);
+        assert!(!h.tracks.has_audio && !h.tracks.has_subtitles);
         assert!(h.length.abs_diff(16_000) < 150);
         h.seek(id + 1, 0.75);
         h.seek(id, f32::NAN);

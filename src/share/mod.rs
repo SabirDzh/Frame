@@ -24,7 +24,25 @@ pub fn bind(w: &AppWindow, root: SavedLibraryRoot, relative: String) {
             && w.get_has_frame()
             && !w.get_share_busy()
         {
-            request(&w, &root, &relative);
+            request(&w, &root, &relative, None);
+        }
+    });
+}
+
+// Keep the menu tied to the original relative path even if a history
+// checkpoint reorders the catalog while the menu is open.
+pub fn bind_catalog(w: &AppWindow, root: Option<SavedLibraryRoot>, generation: u64) {
+    w.invoke_dismiss_card_menu();
+    w.set_catalog_token(generation.to_string().into());
+    w.set_share_busy(false);
+    let ui = w.as_weak();
+    w.on_share_card(move |relative, x, y| {
+        if let (Some(w), Some(root)) = (ui.upgrade(), root.as_ref())
+            && !w.get_loading()
+            && !w.get_share_busy()
+            && (!w.get_in_player() || w.get_pip())
+        {
+            request(&w, root, &relative, Some((x, y)));
         }
     });
 }
@@ -36,24 +54,28 @@ fn source(root: &SavedLibraryRoot, relative: &str) -> io::Result<PathBuf> {
     player::resolve_video(&path, relative)
 }
 
-fn present(w: &AppWindow, file: Option<native::File>) {
+fn present(w: &AppWindow, file: Option<native::File>, card: Option<(f32, f32)>) {
     let Some(file) = file else {
         w.invoke_notice("Файл недоступен. Проверьте подключение диска.".into());
         return;
     };
     let shown = w
         .window()
-        .with_winit_window(|native| native::show(native, file));
+        .with_winit_window(|native| native::show(native, file, card));
     if shown != Some(true) {
         w.invoke_notice("Не удалось открыть системное меню «Поделиться»".into());
     }
 }
 
-fn request(w: &AppWindow, root: &SavedLibraryRoot, relative: &str) {
+fn request(w: &AppWindow, root: &SavedLibraryRoot, relative: &str, card: Option<(f32, f32)>) {
     // AppKit requires showRelativeToRect:ofView:preferredEdge: during
     // mouseDown. Check the original volume and path on that same event.
     #[cfg(target_os = "macos")]
-    present(w, source(root, relative).ok().and_then(native::prepare));
+    present(
+        w,
+        source(root, relative).ok().and_then(native::prepare),
+        card,
+    );
 
     // The StorageFile API is asynchronous. Do not block the window STA
     // waiting for an operation which may itself need the message pump.
@@ -61,6 +83,7 @@ fn request(w: &AppWindow, root: &SavedLibraryRoot, relative: &str) {
     {
         let window = w.as_weak();
         let token = w.get_media_token().to_string();
+        let catalog = w.get_catalog_token().to_string();
         let (root, relative) = (root.clone(), relative.to_owned());
         w.set_share_busy(true);
         let result = std::thread::Builder::new()
@@ -68,12 +91,17 @@ fn request(w: &AppWindow, root: &SavedLibraryRoot, relative: &str) {
             .spawn(move || {
                 let file = source(&root, &relative).ok().and_then(native::prepare);
                 let _ = window.upgrade_in_event_loop(move |w| {
-                    if w.get_media_token() != token {
+                    if w.get_catalog_token() != catalog || w.get_media_token() != token {
                         return;
                     }
                     w.set_share_busy(false);
-                    if w.get_video_fullscreen() && w.get_has_frame() {
-                        present(&w, file);
+                    let visible = if card.is_some() {
+                        !w.get_loading() && (!w.get_in_player() || w.get_pip())
+                    } else {
+                        w.get_video_fullscreen() && w.get_has_frame()
+                    };
+                    if visible {
+                        present(&w, file, card);
                     }
                 });
             });

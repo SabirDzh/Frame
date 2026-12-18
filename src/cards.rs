@@ -102,6 +102,7 @@ impl Tile {
                 detail: following_at
                     .map(|now| following_detail(&card.rel_path, card.added_at, now).into())
                     .unwrap_or_default(),
+                relative: card.rel_path.into(),
                 failed: card.status == "failed",
                 fraction,
                 ..Default::default()

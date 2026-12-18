@@ -134,16 +134,28 @@ fn input(path: &Path) -> io::Result<(CString, &'static CStr)> {
     Ok((file_uri(path)?, demux))
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Output {
+    Player,
+    Sampler,
+    Card,
+}
+
 impl VlcPlayer {
     pub fn new() -> io::Result<Self> {
-        Self::create(false)
+        Self::create(Output::Player)
     }
 
     pub fn new_preview() -> io::Result<Self> {
-        Self::create(true)
+        Self::create(Output::Sampler)
     }
 
-    fn create(preview: bool) -> io::Result<Self> {
+    pub fn new_card_preview() -> io::Result<Self> {
+        Self::create(Output::Card)
+    }
+
+    fn create(output: Output) -> io::Result<Self> {
+        let preview = output != Output::Player;
         let api = ffi::api()?;
         // avformat is used solely for FLV. All other demuxers are explicitly
         // selected by input(). Do not scan for external subtitles/segments.
@@ -194,8 +206,17 @@ impl VlcPlayer {
                 c"--compressor-release=220",
             ]);
         }
-        if preview {
-            args.extend([c"--no-audio", c"--no-spu", c"--avcodec-threads=1"]);
+        match output {
+            Output::Player => {}
+            Output::Sampler => args.extend([c"--no-audio", c"--no-spu", c"--avcodec-threads=1"]),
+            // In VLC 3, "none" ends the language preference list before
+            // fallback to a default stream. Manual selection stays available.
+            Output::Card => args.extend([
+                c"--audio-language=none",
+                c"--sub-language=none",
+                c"--sub-text-scale=125",
+                c"--avcodec-threads=1",
+            ]),
         }
         let args: Vec<_> = args.into_iter().map(CStr::as_ptr).collect();
         let instance = unsafe { (api.new)(args.len() as i32, args.as_ptr()) };
@@ -420,7 +441,7 @@ impl VlcPlayer {
         tracks
     }
     pub fn set_audio_track(&mut self, id: i32) -> bool {
-        self.audio_tracks().iter().any(|t| t.id == id)
+        (id == -1 || self.audio_tracks().iter().any(|t| t.id == id))
             && unsafe { (self.api.audio_set_track)(self.player, id) == 0 }
     }
     pub fn set_subtitle_track(&mut self, id: i32) -> bool {

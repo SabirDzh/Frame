@@ -37,6 +37,7 @@ enum Request {
     PlayFollowing(u64, i64),
     Hover(Option<i64>),
     HoverSeek(i64, f32),
+    HoverToggle(i64, PreviewControl),
     PreviewSettings(PreviewSettings),
     Rescan,
     Control(PlayerAction, f32),
@@ -116,6 +117,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     window.on_hover_seek(move |key, fraction| {
         if let Ok(id) = key.parse() {
             let _ = seek.send(Request::HoverSeek(id, fraction));
+        }
+    });
+    let toggle = tx.clone();
+    window.on_hover_toggle(move |key, control| {
+        if let Ok(id) = key.parse() {
+            let _ = toggle.send(Request::HoverToggle(id, control));
         }
     });
     let settings = tx.clone();
@@ -399,9 +406,25 @@ mod tests {
         let hovered = Rc::new(RefCell::new(Vec::new()));
         let out = hovered.clone();
         ui.on_hover_video(move |key| out.borrow_mut().push(key.to_string()));
+        let toggles = Rc::new(RefCell::new(Vec::new()));
+        let out = toggles.clone();
+        ui.on_hover_toggle(move |key, control| {
+            assert_eq!(key, "42");
+            out.borrow_mut().push(control);
+        });
+        let shared = Rc::new(RefCell::new(Vec::new()));
+        let out = shared.clone();
+        ui.on_share_card(move |path, x, y| {
+            assert!(
+                (x - 290.).abs() < 3. && (y - 382.).abs() < 3.,
+                "anchor {x} {y}"
+            );
+            out.borrow_mut().push(path.to_string());
+        });
         ui.set_cards(
             [super::VideoData {
                 key: "42".into(),
+                relative: "Папка/Тест.mp4".into(),
                 title: "Тест".into(),
                 duration: "01:00:00".into(),
                 ..Default::default()
@@ -445,6 +468,27 @@ mod tests {
         // The red played section should fill just the first quarter of the track.
         let red = |x: usize| (344..350).any(|y| preview.as_slice()[y * 1220 + x].r > 225);
         assert!(red(75) && !red(140));
+        click(280., 233.);
+        click(280., 275.);
+        assert!(toggles.borrow().is_empty());
+        assert_eq!(played.get(), 0);
+        ui.set_hover_tracks(super::PreviewTracks {
+            has_audio: true,
+            has_subtitles: true,
+            ..Default::default()
+        });
+        click(280., 233.);
+        advance(20);
+        click(280., 275.);
+        advance(20);
+        assert_eq!(
+            *toggles.borrow(),
+            [
+                super::PreviewControl::Audio,
+                super::PreviewControl::Subtitles
+            ]
+        );
+        assert_eq!(*hovered.borrow(), ["42"]);
         click(170., 347.);
         drag(80., 347., 234.);
         assert_eq!(played.get(), 0);
@@ -463,6 +507,19 @@ mod tests {
         move_to(420., 410.);
         advance(20);
         assert_eq!(*hovered.borrow(), ["42", ""]);
+        ui.set_preview_autoplay(false);
+        click(290., 382.);
+        advance(20);
+        click(95., 270.);
+        assert!(shared.borrow().is_empty());
+        assert_eq!(played.get(), 1);
+        click(290., 382.);
+        advance(20);
+        click(210., 430.);
+        advance(20);
+        assert_eq!(*shared.borrow(), ["Папка/Тест.mp4"]);
+        assert_eq!(played.get(), 1);
+        ui.set_preview_autoplay(true);
         ui.set_cards(Default::default());
         ui.set_hover_id(Default::default());
         ui.set_hover_image(Image::default());

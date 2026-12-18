@@ -146,7 +146,9 @@ impl Library {
         // Invalidate queued page/preview replies from the previous library.
         self.view += 1;
         let view = self.view;
+        let root = self.root.clone();
         self.send(move |w| {
+            crate::share::bind_catalog(&w, root, view);
             w.set_loading(true);
             w.set_working(false);
             w.set_found(0);
@@ -575,6 +577,7 @@ impl Library {
             }
             self.send(|w| {
                 w.set_hover_id(Default::default());
+                w.set_hover_tracks(Default::default());
                 w.set_hover_duration(0.);
                 w.set_hover_elapsed(0.);
                 w.set_hover_image(Image::default());
@@ -618,10 +621,12 @@ impl Library {
             };
             // Stop the small player before changing roots, starting playback,
             // or handing the disk back to the background indexer.
-            if let Some(Request::HoverSeek(id, fraction)) = msg
-                && let Some(h) = &mut hover
-            {
-                h.seek(id, fraction);
+            if let Some(h) = &mut hover {
+                match msg {
+                    Some(Request::HoverSeek(id, fraction)) => h.seek(id, fraction),
+                    Some(Request::HoverToggle(id, control)) => h.toggle(id, control),
+                    _ => {}
+                }
             }
             let handoff = match (&msg, &hover) {
                 (Some(Request::Play(id)), Some(h)) => h.handoff(*id),
