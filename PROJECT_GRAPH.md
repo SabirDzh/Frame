@@ -34,7 +34,13 @@ flowchart TD
     H --> V
     H -->|позиция превью| DB
     UI --> HP["preview_settings.slint"]
-    HP -->|настройки карточек| L
+    HP -->|язык, тема, пути и превью| L
+    HP --> U
+    UI --> FA["file_actions.slint · меню и подтверждение"]
+    FA --> FM["library/manage.rs · команды пользователя"]
+    FM --> FS["scanner/files.rs · проверка путей и действия на диске"]
+    FS --> DB
+    FM -->|пауза и сброс незаконченного обхода| W
     P --> T["translation/ · по запросу"]
     T -->|текст| Y["Яндекс Переводчик"]
     UI --> U["updates.rs"]
@@ -48,6 +54,8 @@ flowchart TD
 | Ключ | Задача | Где искать | Тест |
 |---|---|---|---|
 | `app` | Запуск, события, поток библиотеки | `src/main.rs#fn main(` → `src/ui/app.slint#component AppWindow` → `src/main.rs#enum Request` → `src/library.rs#fn run(` | `library_controls_and_video_layout` |
+| `display` | Язык интерфейса, тема, видимость пути на карточках | `src/ui/preview_settings.slint#component Selector` → `src/main.rs#fn apply_display` → `src/locale.rs` → `src/ui/lang/ru/LC_MESSAGES/local-video-library.po` → `src/library.rs#Request::Display(value)` → `src/db/playback.rs#fn display_settings` | `hover_settings_survive` |
+| `files` | Копирование пути, переименование, перемещение, корзина, создание папок | `src/ui/file_actions.slint#component FileDialog` → `src/ui/app.slint#function submit-file` → `src/library/manage.rs#fn manage(` → `src/scanner/files.rs#struct LibraryFiles` → `src/scanner/files/native.rs` → `src/db/videos.rs#fn relocate(` → `src/scanner/worker.rs#fn files_changed` | `file_commands_` |
 | `theme` | Стиль, цвета, вкладки, скролл | `src/ui/common.slint#global Theme` → `src/ui/common.slint#component Sections` → `src/ui/scrollbar.slint#component Scrollbar` | `library_controls_and_video_layout` |
 | `root` | Выбор папки, смена библиотеки | `src/ui/folders.slint#component Picker` → `src/picker.rs#fn browse(` → `src/library.rs#fn choose(` → `src/db/selection.rs#fn library_slot` | `picking_another_root` |
 | `volume` | Диск, буква, подключение | `src/volume_events.rs` → `src/library.rs#fn check(` → `src/volume.rs#fn resolve_root_path` | `volume_remount` |
@@ -70,10 +78,10 @@ flowchart TD
 | `keys` | Горячие клавиши, раскладка | `src/ui/player_keys.slint#key-pressed` → `src/surfaces.rs#fn bind(` → `src/playback.rs#fn command` | `library_controls_and_video_layout` |
 | `speed` | Скорость, настройки | `src/ui/player_controls.slint#global Speeds` → `src/ui/player_menu.slint#component PlayerMenu` → `src/player/mod.rs#fn set_rate` | `libvlc_local_video` |
 | `audio` | Звук, громкость, дорожки | `src/ui/player_controls.slint#component VolumeButton` → `src/playback.rs#fn command` → `src/player/mod.rs#fn set_audio_track` → `src/player/audio_tests.rs#fn decodes_two` | `decodes_two_distinct` |
-| `effects` | Выравнивание громкости и усиление голоса | `src/ui/player_menu.slint#label: "Усиление голоса"` → `src/playback.rs#fn configure(` → `src/player/mod.rs#fn set_audio_effects` → `src/player/vlc_ffi.rs#fn compress(` | `audio_effects` |
-| `sleep` | Таймер сна и блокировка автоперехода | `src/ui/player_menu.slint#label: "Автовыключение"` → `src/playback.rs#fn timer_wait` → `src/library.rs#rx.recv_timeout(wait)` | `sleep_timer` |
+| `effects` | Выравнивание громкости и усиление голоса | `src/ui/player_menu.slint#label: @tr("Voice boost")` → `src/playback.rs#fn configure(` → `src/player/mod.rs#fn set_audio_effects` → `src/player/vlc_ffi.rs#fn compress(` | `audio_effects` |
+| `sleep` | Таймер сна и блокировка автоперехода | `src/ui/player_menu.slint#label: @tr("Sleep timer")` → `src/playback.rs#fn timer_wait` → `src/library.rs#rx.recv_timeout(wait)` | `sleep_timer` |
 | `notes` | Заметки с таймкодами, редактирование и переход | `src/ui/notes.slint#component NotesPanel` → `src/playback/notes.rs#fn note(` → `src/db/notes.rs#fn notes(` | `timed_notes` |
-| `share` | Поделиться локальным файлом из карточки или плеера | `src/ui/feed.slint#dots := TouchArea` → `src/ui/app.slint#share-hit := TouchArea` → `src/share/mod.rs#fn bind_catalog(` → `src/ui/player_view.slint#tools := TouchArea` → `src/share/mod.rs#fn request(` → `src/share/macos.rs#fn show(` → `src/share/windows.rs#fn present(` | `share_revalidates` |
+| `share` | Поделиться локальным файлом из карточки или плеера | `src/ui/feed.slint#dots := TouchArea` → `src/ui/file_actions.slint#component CardMenu` → `src/share/mod.rs#fn bind_catalog(` → `src/ui/player_view.slint#tools := TouchArea` → `src/share/mod.rs#fn request(` → `src/share/macos.rs#fn show(` → `src/share/windows.rs#fn present(` | `share_revalidates` |
 | `seek` | Перемотка, главы, превью на шкале | `src/ui/player_controls.slint#component SeekBar` → `src/timeline.rs#fn remember` → `src/player/mod.rs#fn seek_ms` | `seek_preview_is_bounded` |
 | `scrub` | Точная перемотка, жест вверх, лента кадров | `src/ui/player_view.slint#refine(s) =>` → `src/ui/precise_seek.slint#component PreciseSeek` → `src/timeline/sampling.rs#fn sample_batch` → `src/playback.rs#PlayerAction::BeginScrub =>` → `src/main.rs#fn check_precise_seek` | `precise_seek` |
 | `end` | Конец видео, повтор, автопереход | `src/ui/end_actions.slint#component EndActions` → `src/playback.rs#fn command` → `src/playback.rs#fn tick(` → `src/db/playback.rs#fn neighbor` | `replay_reopens` |
@@ -81,7 +89,7 @@ flowchart TD
 | `history` | Недавние, продолжить просмотр, позиция | `src/playback.rs#fn save(` → `src/db/playback.rs#fn save_position` → `src/db/videos.rs#fn query_feed_page` | `continue_feed` |
 | `subs` | Субтитры, текстовые дорожки, SRT | `src/player/mod.rs#fn set_subtitle_track` → `src/scanner/subtitles.rs#fn read(` → `src/scanner/media_tools.rs#fn subtitle_packets` | `text_tracks_probe` |
 | `translate` | Перевод субтитров, Яндекс | `src/ui/translation.slint#component TranslationPanel` → `src/translation/mod.rs#fn handle(` → `src/translation/yandex.rs#fn translate(` → `src/updates/winhttp.rs#fn translate(` | `only_selected_cue_text` |
-| `update` | Обновление, версия GitHub, скачивание | `src/ui/updates.slint#component UpdatePanel` → `src/updates.rs#fn compare(` → `src/updates/transport.rs#fn download` → `src/updates/package.rs#fn receive(` | `only_a_complete_matching_asset` |
+| `update` | Обновление, версия GitHub, скачивание | `src/ui/preview_settings.slint#callback updates()` → `src/ui/updates.slint#component UpdatePanel` → `src/updates.rs#fn compare(` → `src/updates/transport.rs#fn download` → `src/updates/package.rs#fn receive(` | `only_a_complete_matching_asset` |
 | `install` | Проверка ZIP, установка, откат | `src/updates/package.rs#fn verify(` → `src/updates/install.rs#fn activate(` → `src/updates/install/windows.rs#fn install(` | `checks_frame_package` |
 | `build` | Сборка, версии, CI, релиз | `Cargo.toml#[package]` → `assets/Info.plist#CFBundleVersion` → `assets/Frame.rc#FILEVERSION` → `build.rs#slint_build::compile` → `.github/workflows/build.yml` → `scripts/package.zsh` → `scripts/vlc_cache.rs` | `packaged_versions_match_cargo` |
 | `tests` | Тесты интерфейса и интеграции | `src/main.rs#fn check_player_layout` → `src/lib.rs` → `tests/common/mod.rs` → `tests/db_and_scanner_tests.rs` → `tests/worker_and_volume_tests.rs` | `library_controls_and_video_layout` |

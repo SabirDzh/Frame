@@ -1,10 +1,18 @@
 //! Only the plain text array and target code enter the request body.
 //! The service account key never goes into argv, the app database or logs.
+use local_video_library::locale::tr;
 use local_video_library::scanner::subtitles::Cue;
 use rusqlite::{Connection, params};
 
-const MALFORMED: &str = "Не удалось прочитать ответ Яндекса.";
-const CANCELLED: &str = "Перевод отменён.";
+fn malformed() -> &'static str {
+    tr(
+        "Не удалось прочитать ответ Яндекса.",
+        "Couldn’t read the response from Yandex.",
+    )
+}
+fn cancelled() -> &'static str {
+    tr("Перевод отменён.", "Translation cancelled.")
+}
 type Result<T> = std::result::Result<T, &'static str>;
 
 #[cfg(windows)]
@@ -98,7 +106,12 @@ fn translate_via(
         {
             language
         }
-        _ => return Err("Проверьте код языка перевода."),
+        _ => {
+            return Err(tr(
+                "Проверьте код языка перевода.",
+                "Check the target language code.",
+            ));
+        }
     };
     if key.is_empty()
         || key.len() > 512
@@ -106,21 +119,26 @@ fn translate_via(
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_.=".contains(&b))
     {
-        return Err("Проверьте API-ключ сервисного аккаунта.");
+        return Err(tr(
+            "Проверьте API-ключ сервисного аккаунта.",
+            "Check your service account API key.",
+        ));
     }
-    let db = Connection::open_in_memory().map_err(|_| MALFORMED)?;
-    let mut quote = db.prepare("SELECT json_quote(?1)").map_err(|_| MALFORMED)?;
+    let db = Connection::open_in_memory().map_err(|_| malformed())?;
+    let mut quote = db
+        .prepare("SELECT json_quote(?1)")
+        .map_err(|_| malformed())?;
     let mut start = 0;
     while start < cues.len() {
         if !progress(start, cues.len()) {
-            return Err(CANCELLED);
+            return Err(cancelled());
         }
         let mut texts = String::new();
         let mut count = 0;
         for cue in cues[start..].iter().take(80) {
             let item: String = quote
                 .query_row(params![cue.text], |r| r.get(0))
-                .map_err(|_| MALFORMED)?;
+                .map_err(|_| malformed())?;
             // 9000 UTF-8 bytes is also below the 10000 character limit.
             if texts.len() + item.len() + 1 > 9000 {
                 break;
@@ -132,40 +150,67 @@ fn translate_via(
             count += 1;
         }
         if count == 0 {
-            return Err("Реплика слишком длинная для перевода.");
+            return Err(tr(
+                "Реплика слишком длинная для перевода.",
+                "Subtitle too long to translate.",
+            ));
         }
         let body = format!(
             r#"{{"targetLanguageCode":"{language}","format":"PLAIN_TEXT","texts":[{texts}]}}"#
         );
-        let (status, result) = send(key, body.as_bytes())
-            .map_err(|_| "Нет ответа от Яндекса. Проверьте подключение.")?;
+        let (status, result) = send(key, body.as_bytes()).map_err(|_| {
+            tr(
+                "Нет ответа от Яндекса. Проверьте подключение.",
+                "No response from Yandex. Check your connection.",
+            )
+        })?;
         match status {
             200 => {}
-            400 => return Err("Яндекс отклонил запрос. Проверьте код языка."),
-            401 | 403 => return Err("Проверьте API-ключ и разрешение на перевод."),
-            429 => return Err("Превышен лимит запросов Яндекса. Попробуйте позже."),
-            _ => return Err("Сервис перевода временно недоступен."),
+            400 => {
+                return Err(tr(
+                    "Яндекс отклонил запрос. Проверьте код языка.",
+                    "Yandex rejected the request. Check the language code.",
+                ));
+            }
+            401 | 403 => {
+                return Err(tr(
+                    "Проверьте API-ключ и разрешение на перевод.",
+                    "Check your API key and translation permissions.",
+                ));
+            }
+            429 => {
+                return Err(tr(
+                    "Превышен лимит запросов Яндекса. Попробуйте позже.",
+                    "Yandex request limit reached. Try again later.",
+                ));
+            }
+            _ => {
+                return Err(tr(
+                    "Сервис перевода временно недоступен.",
+                    "Translation temporarily unavailable.",
+                ));
+            }
         }
-        let response = std::str::from_utf8(&result).map_err(|_| MALFORMED)?;
+        let response = std::str::from_utf8(&result).map_err(|_| malformed())?;
         let mut query = db
             .prepare(
                 "SELECT value ->> 'text' FROM json_each(?1,'$.translations')
             WHERE json_type(?1,'$.translations')='array' ORDER BY key LIMIT ?2",
             )
-            .map_err(|_| MALFORMED)?;
+            .map_err(|_| malformed())?;
         let translations = query
             .query_map(params![response, (count + 1) as i64], |r| {
                 r.get::<_, String>(0)
             })
-            .map_err(|_| MALFORMED)?
+            .map_err(|_| malformed())?
             .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|_| MALFORMED)?;
+            .map_err(|_| malformed())?;
         if translations.len() != count {
-            return Err(MALFORMED);
+            return Err(malformed());
         }
         for (cue, text) in cues[start..].iter_mut().zip(translations) {
             if text.trim().is_empty() || text.len() > 16384 || text.contains('\0') {
-                return Err(MALFORMED);
+                return Err(malformed());
             }
             cue.text = text;
         }
@@ -246,7 +291,7 @@ mod tests {
             },
         );
         assert_eq!(calls, 1);
-        assert_eq!(result.unwrap_err(), CANCELLED);
+        assert_eq!(result.unwrap_err(), cancelled());
         for (key, lang) in [("bad\nheader", "ru"), ("key", "ru/"), ("", "de")] {
             assert!(translate_via(vec![line()], lang, key, |_, _| true, |_, _| panic!()).is_err());
         }

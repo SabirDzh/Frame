@@ -30,17 +30,17 @@ export component EndActions inherits Rectangle {
         private property <length> gap: root.small ? 14px : 22px;
         before := EndButton {
             x: 0px; small: root.small; usable: root.has-previous;
-            name: "Предыдущее видео"; icon: @image-url("icons/previous.svg");
+            name: @tr("Previous video"); icon: @image-url("icons/previous.svg");
             activate => { root.command(PlayerAction.previous); }
         }
         center := EndButton {
             small: root.small; primary: true;
-            name: "Начать заново (Пробел)"; icon: @image-url("icons/replay.svg");
+            name: @tr("Start over (Space)"); icon: @image-url("icons/replay.svg");
             activate => { root.command(PlayerAction.toggle); }
         }
         EndButton {
             x: parent.width - self.width; small: root.small; usable: root.has-next;
-            name: "Следующее видео"; icon: @image-url("icons/next.svg");
+            name: @tr("Next video"); icon: @image-url("icons/next.svg");
             activate => { root.command(PlayerAction.next); }
         }
     }

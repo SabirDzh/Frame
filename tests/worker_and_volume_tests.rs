@@ -1070,3 +1070,54 @@ fn hover_video_is_small_silent_and_does_not_save_history() {
     assert_eq!(h, (full_h * w / full_w) & !1);
     assert_eq!(db.position(id).unwrap(), None);
 }
+
+#[test]
+fn file_commands_during_scan_discard_old_paths_before_publishing() {
+    use local_video_library::scanner::{files::LibraryFiles, scan_directory, worker::IndexEvent};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    };
+    let temp = Temp::new();
+    let (source, paths, db) = new_library(&temp);
+    fs::write(
+        source.join("before.mp4"),
+        include_bytes!("fixtures/tones.mp4"),
+    )
+    .unwrap();
+    scan_directory(&source, &db).unwrap();
+    let original = db.query_feed(&FeedQuery::default()).unwrap().remove(0);
+    let saved = db.library_root().unwrap().unwrap();
+    let (send, recv) = mpsc::channel();
+    let release = Arc::new(AtomicBool::new(false));
+    let go = release.clone();
+    let ctrl = IndexerController::start_notifying(paths.clone(), tools(), move |event| {
+        if matches!(event, IndexEvent::Progress(1)) && !go.load(Ordering::Acquire) {
+            send.send(()).unwrap();
+            let start = Instant::now();
+            while !go.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(5) {
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+    })
+    .unwrap();
+    recv.recv_timeout(Duration::from_secs(10)).unwrap();
+    ctrl.pause_user();
+    release.store(true, Ordering::Release);
+    wait_phase(&ctrl, Phase::Paused);
+    assert!(ctrl.pause_for_playback(Duration::from_secs(2)));
+    let files = LibraryFiles::open(&db, &saved, &paths.data).unwrap();
+    files.rename(&original, "after").unwrap();
+    ctrl.files_changed();
+    ctrl.set_player_active(false);
+    assert!(ctrl.state().user_paused);
+    ctrl.resume_user();
+    wait_phase(&ctrl, Phase::Idle);
+    let rows = db.query_feed(&FeedQuery::default()).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, original.id);
+    assert_eq!(rows[0].rel_path, "after.mp4");
+    assert_eq!(rows[0].status, "done");
+    ctrl.shutdown();
+}

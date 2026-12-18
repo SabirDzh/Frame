@@ -229,7 +229,7 @@ pub(super) fn bootstrap() -> io::Result<bool> {
     Ok(false)
 }
 
-pub(super) fn startup_notice() -> Option<&'static str> {
+pub(super) fn startup_notice() -> Option<crate::UpdateStatus> {
     let arg = env::args_os().nth(1)?;
     if arg != CONFIRM && arg != RESTORED {
         return None;
@@ -237,7 +237,7 @@ pub(super) fn startup_notice() -> Option<&'static str> {
     #[cfg(windows)]
     windows::cleanup_after_exit();
     if arg == RESTORED {
-        return Some("Установить обновление не удалось. Восстановлена прежняя версия.");
+        return Some(crate::UpdateStatus::Restored);
     }
     // Scheduled inside the event loop: a failed UI startup must not commit
     // the update. Never put a user path in the acknowledgement.
@@ -246,5 +246,5 @@ pub(super) fn startup_notice() -> Option<&'static str> {
         let _ = writeln!(output, "Frame {VERSION}");
         let _ = output.flush();
     });
-    Some("Обновление установлено")
+    Some(crate::UpdateStatus::Installed)
 }

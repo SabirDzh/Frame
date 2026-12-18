@@ -1,0 +1,562 @@
+msgid ""
+msgstr ""
+"Language: ru\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgid " video"
+msgstr " видео"
+
+msgid " videos"
+msgstr " видео"
+
+msgid "10 min"
+msgstr "10 мин."
+
+msgid "15 min"
+msgstr "15 мин."
+
+msgid "20 min"
+msgstr "20 мин."
+
+msgid "30 min"
+msgstr "30 мин."
+
+msgid "45 min"
+msgstr "45 мин."
+
+msgid "60 min"
+msgstr "60 мин."
+
+msgid "Add"
+msgstr "Добавить"
+
+msgid "Ambient mode"
+msgstr "Профессиональное освещение"
+
+msgid "Audio (M)"
+msgstr "Звук (M)"
+
+msgid "Audio track"
+msgstr "Звуковая дорожка"
+
+msgid "Autoplay off"
+msgstr "Автовоспроизведение отключено"
+
+msgid "Autoplay on"
+msgstr "Автовоспроизведение включено"
+
+msgid "Available · "
+msgstr "Доступно "
+
+msgid "Back 5 seconds"
+msgstr "Назад на 5 секунд"
+
+msgid "Back to library (Backspace)"
+msgstr "В библиотеку (Backspace)"
+
+msgid "Cancel"
+msgstr "Отмена"
+
+msgid "Cancel (Esc)"
+msgstr "Отменить (Esc)"
+
+msgid "Chapters"
+msgstr "Главы"
+
+msgid "Check"
+msgstr "Проверить"
+
+msgid "Check write access to the Frame folder."
+msgstr "Папка Frame недоступна для обновления. Проверьте права на запись."
+
+msgid "Checking GitHub…"
+msgstr "Проверяем GitHub…"
+
+msgid "Choose a drive or folder"
+msgstr "Выбор диска или папки"
+
+msgid "Choose a video folder"
+msgstr "Выберите папку с видео"
+
+msgid "Choose folder"
+msgstr "Выбрать папку"
+
+msgid "Close"
+msgstr "Закрыть"
+
+msgid "Close (Esc)"
+msgstr "Закрыть (Esc)"
+
+msgid "Close video"
+msgstr "Закрыть видео"
+
+msgid "Code"
+msgstr "Код"
+
+msgid "Collapse (Esc)"
+msgstr "Свернуть (Esc)"
+
+msgid "Copy file path"
+msgstr "Скопировать путь"
+
+msgid "Couldn’t connect to GitHub. Try again later."
+msgstr "Нет связи с GitHub. Повторите позже."
+
+msgid "Couldn’t download or verify the build. Your version is unchanged."
+msgstr "Не удалось загрузить или проверить сборку. Ваша версия сохранена."
+
+msgid "Couldn’t prepare to restart Frame."
+msgstr "Не удалось подготовить перезапуск Frame."
+
+msgid "Couldn’t read the release version"
+msgstr "Не удалось прочитать версию релиза"
+
+msgid "Couldn’t save settings. Try again."
+msgstr "Не удалось сохранить настройки. Повторите попытку."
+
+msgid "Couldn’t start the download."
+msgstr "Не удалось начать загрузку."
+
+msgid "Couldn’t write the update to the Frame folder."
+msgstr "Не удалось записать обновление в папку Frame."
+
+msgid "Create"
+msgstr "Создать"
+
+msgid "Create folder"
+msgstr "Создать папку"
+
+msgid "Dark"
+msgstr "Тёмная"
+
+msgid "Date added"
+msgstr "По дате добавления"
+
+msgid "Date watched"
+msgstr "По дате просмотра"
+
+msgid "Delete"
+msgstr "Удалить"
+
+msgid "Delete note?"
+msgstr "Удалить заметку?"
+
+msgid "Downloading Frame"
+msgstr "Загрузка Frame"
+
+msgid "Drag up for precise seeking"
+msgstr "Потяните вверх для точной перемотки"
+
+msgid "Drive disconnected"
+msgstr "Диск отключён"
+
+msgid "Drive disconnected. Library and history saved."
+msgstr "Диск отключён. Библиотека и история сохранены."
+
+msgid "Edit"
+msgstr "Изменить"
+
+msgid "Edit  ·  "
+msgstr "Изменить  ·  "
+
+msgid "End of video"
+msgstr "До конца видео"
+
+msgid "Exit full screen (F)"
+msgstr "Выйти из полноэкранного режима (F)"
+
+msgid "Feed"
+msgstr "Лента"
+
+msgid "Fill window and crop"
+msgstr "Заполнить окно с обрезкой"
+
+msgid "Fit video"
+msgstr "Показать видео целиком"
+
+msgid "Folder name"
+msgstr "Название папки"
+
+msgid "Folders"
+msgstr "Папки"
+
+msgid "Forward 5 seconds"
+msgstr "Вперёд на 5 секунд"
+
+msgid "Frame is up to date"
+msgstr "Установлена последняя версия"
+
+msgid "Frame remembers your position after 5 seconds of preview."
+msgstr "Frame запомнит позицию после 5 секунд превью."
+
+msgid "Frame will install the update and restart. Your library and watch history will be preserved."
+msgstr "Frame установит обновление и перезапустится. Библиотека и история сохранятся."
+
+msgid "Frame will restart automatically after verification."
+msgstr "После проверки Frame автоматически перезапустится."
+
+msgid "Frame will scan the selected folder and its subfolders."
+msgstr "Поиск охватит выбранную папку и все вложенные папки."
+
+msgid "Full screen (F)"
+msgstr "Полный экран (F)"
+
+msgid "GitHub is unavailable. Try again later."
+msgstr "GitHub недоступен. Повторите позже"
+
+msgid "GitHub request limit reached. Try again later."
+msgstr "GitHub ограничил запросы. Повторите позже"
+
+msgid "Installing and restarting Frame…"
+msgstr "Устанавливаем и перезапускаем Frame…"
+
+msgid "Jump to "
+msgstr "Перейти к "
+
+msgid "Language"
+msgstr "Язык"
+
+msgid "Library root"
+msgstr "Корень библиотеки"
+
+msgid "Light"
+msgstr "Светлая"
+
+msgid "Loading…"
+msgstr "Загрузка…"
+
+msgid "Local drives and folders"
+msgstr "Локальные диски и папки"
+
+msgid "Maximize"
+msgstr "Развернуть"
+
+msgid "Minimize"
+msgstr "Свернуть"
+
+msgid "Move here"
+msgstr "Переместить сюда"
+
+msgid "Move to trash"
+msgstr "В корзину"
+
+msgid "Move to…"
+msgstr "Переместить…"
+
+msgid "Move video"
+msgstr "Переместить видео"
+
+msgid "Move video to trash?"
+msgstr "Переместить видео в корзину?"
+
+msgid "Mute"
+msgstr "Выключить звук"
+
+msgid "Mute (M)"
+msgstr "Выключить звук (M)"
+
+msgid "New folder"
+msgstr "Новая папка"
+
+msgid "New note  ·  "
+msgstr "Новая заметка  ·  "
+
+msgid "Next"
+msgstr "Далее"
+
+msgid "Next video"
+msgstr "Следующее видео"
+
+msgid "No audio track"
+msgstr "Нет звуковой дорожки"
+
+msgid "No preview"
+msgstr "Нет превью"
+
+msgid "No release is available on GitHub yet"
+msgstr "На GitHub пока нет релиза"
+
+msgid "No results"
+msgstr "Ничего не найдено"
+
+msgid "No subfolders"
+msgstr "Нет вложенных папок"
+
+msgid "No subtitles"
+msgstr "Нет субтитров"
+
+msgid "No tracks"
+msgstr "Нет дорожек"
+
+msgid "No verified build for this platform."
+msgstr "Нет проверенной сборки для этой платформы."
+
+msgid "No videos in progress"
+msgstr "Нет начатых видео"
+
+msgid "No videos in this folder"
+msgstr "В папке нет видео"
+
+msgid "Normal"
+msgstr "Обычная"
+
+msgid "Not available"
+msgstr "Недоступны"
+
+msgid "Not enough space for the update."
+msgstr "Не хватает места для обновления."
+
+msgid "Note text"
+msgstr "Текст заметки"
+
+msgid "Notes"
+msgstr "Заметки"
+
+msgid "OFF"
+msgstr "ВЫКЛ"
+
+msgid "Off"
+msgstr "Выкл."
+
+msgid "Only playback in the player updates your history."
+msgstr "Только просмотр в плеере меняет историю."
+
+msgid "Only the selected subtitle text is sent to Yandex. Charges may apply. The key is never saved."
+msgstr "Яндекс получит только текст выбранной дорожки. Перевод может быть платным. Ключ не сохраняется."
+
+msgid "Opening video…"
+msgstr "Открываем видео…"
+
+msgid "Pause"
+msgstr "Пауза"
+
+msgid "Pause (Space)"
+msgstr "Пауза (Пробел)"
+
+msgid "Pause indexing"
+msgstr "Приостановить загрузку"
+
+msgid "Picture in picture (I)"
+msgstr "Картинка в картинке (I)"
+
+msgid "Play (Space)"
+msgstr "Продолжить (Пробел)"
+
+msgid "Play from here (Space)"
+msgstr "Смотреть отсюда (Пробел)"
+
+msgid "Play previews on hover"
+msgstr "Воспроизводить при наведении"
+
+msgid "Playback speed"
+msgstr "Скорость воспроизведения"
+
+msgid "Please wait…"
+msgstr "Подождите…"
+
+msgid "Precise seeking"
+msgstr "Точная перемотка"
+
+msgid "Preparing download…"
+msgstr "Подготовка загрузки…"
+
+msgid "Previous video"
+msgstr "Предыдущее видео"
+
+msgid "Recent"
+msgstr "Недавние"
+
+msgid "Reconnect the drive and click Check."
+msgstr "Подключите диск и нажмите «Проверить»."
+
+msgid "Refresh video list (F5)"
+msgstr "Обновить список видео (F5)"
+
+msgid "Release changed. Check for updates again."
+msgstr "Релиз изменился. Проверьте обновления ещё раз."
+
+msgid "Rename"
+msgstr "Переименовать"
+
+msgid "Rename video"
+msgstr "Переименовать видео"
+
+msgid "Replay"
+msgstr "Повторить"
+
+msgid "Replay (Space)"
+msgstr "Повторить (Пробел)"
+
+msgid "Restore"
+msgstr "Восстановить"
+
+msgid "Resume"
+msgstr "Продолжить"
+
+msgid "Resume indexing"
+msgstr "Продолжить загрузку"
+
+msgid "Return to Frame (I)"
+msgstr "Вернуть в Frame (I)"
+
+msgid "SHA-256 verification failed. Download again."
+msgstr "Проверка SHA-256 не пройдена. Повторите загрузку."
+
+msgid "Save"
+msgstr "Сохранить"
+
+msgid "Save previews to Recent"
+msgstr "Сохранять превью в «Недавних»"
+
+msgid "Search by title"
+msgstr "Поиск по названию"
+
+msgid "Searching…"
+msgstr "Поиск…"
+
+msgid "Seek"
+msgstr "Перемотка"
+
+msgid "Seek in preview"
+msgstr "Перемотка в карточке"
+
+msgid "Select"
+msgstr "Выбрать"
+
+msgid "Settings"
+msgstr "Настройки"
+
+msgid "Share"
+msgstr "Поделиться"
+
+msgid "Show file paths on cards"
+msgstr "Показывать путь на карточках"
+
+msgid "Sleep timer"
+msgstr "Автовыключение"
+
+msgid "Sort by, "
+msgstr "Сортировка, "
+
+msgid "Source track"
+msgstr "Исходная дорожка"
+
+msgid "Stable volume"
+msgstr "Постоянный уровень громкости"
+
+msgid "Start over (Space)"
+msgstr "Начать заново (Пробел)"
+
+msgid "Subtitle translation"
+msgstr "Перевод субтитров"
+
+msgid "Subtitles"
+msgstr "Субтитры"
+
+msgid "Subtitles (C)"
+msgstr "Субтитры (C)"
+
+msgid "System"
+msgstr "Системный"
+
+msgid "System default"
+msgstr "Системная"
+
+msgid "Target language · choose or enter a code"
+msgstr "Язык перевода · выберите или введите код"
+
+msgid "The file extension will stay the same."
+msgstr "Расширение файла сохранится."
+
+msgid "The file will leave your library. You can restore it from the system trash."
+msgstr "Файл исчезнет из библиотеки. Его можно будет восстановить из системной корзины."
+
+msgid "Theme"
+msgstr "Тема"
+
+msgid "There is no build for your system yet"
+msgstr "На GitHub ещё нет сборки для вашей системы"
+
+msgid "Title"
+msgstr "По названию"
+
+msgid "Translate"
+msgstr "Перевести"
+
+msgid "Try a different search."
+msgstr "Попробуйте изменить запрос."
+
+msgid "Turn off subtitles"
+msgstr "Выключить субтитры"
+
+msgid "Turn on subtitles"
+msgstr "Включить субтитры"
+
+msgid "Unavailable"
+msgstr "Недоступно"
+
+msgid "Unmute"
+msgstr "Включить звук"
+
+msgid "Unmute (M)"
+msgstr "Включить звук (M)"
+
+msgid "Up next in this folder"
+msgstr "Далее в папке"
+
+msgid "Up one level"
+msgstr "На уровень вверх"
+
+msgid "Update"
+msgstr "Обновить"
+
+msgid "Update available"
+msgstr "Доступно обновление"
+
+msgid "Update failed. The previous version was restored."
+msgstr "Установить обновление не удалось. Восстановлена прежняя версия."
+
+msgid "Update installed"
+msgstr "Обновление установлено"
+
+msgid "Updates"
+msgstr "Обновления"
+
+msgid "Verifying and extracting…"
+msgstr "Проверяем и распаковываем…"
+
+msgid "Video menu for «"
+msgstr "Меню видео «"
+
+msgid "Video name"
+msgstr "Название видео"
+
+msgid "Videos found  ·  "
+msgstr "Найдено видео  ·  "
+
+msgid "Videos you haven’t finished will appear here."
+msgstr "Здесь появятся видео, которые вы не досмотрели."
+
+msgid "Voice boost"
+msgstr "Усиление голоса"
+
+msgid "Volume"
+msgstr "Громкость"
+
+msgid "Watch "
+msgstr "Смотреть "
+
+msgid "Write a note…"
+msgstr "Напишите заметку…"
+
+msgid "Yandex"
+msgstr "Яндекс"
+
+msgid "Yandex service account API key"
+msgstr "API-ключ сервисного аккаунта Яндекса"
+
+msgid "Your notes will appear here"
+msgstr "Здесь появятся ваши заметки"
+
+msgid "Your version is newer than the latest release"
+msgstr "Ваша версия новее опубликованной"

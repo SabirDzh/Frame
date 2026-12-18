@@ -127,3 +127,63 @@ mod tests {
         }
     }
 }
+
+/// Shared across library slots. Zero follows the OS for both selectors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DisplaySettings {
+    pub language: i32,
+    pub theme: i32,
+    pub show_paths: bool,
+}
+
+impl Default for DisplaySettings {
+    fn default() -> Self {
+        Self {
+            language: 0,
+            theme: 0,
+            show_paths: true,
+        }
+    }
+}
+
+impl Db {
+    fn prepare_display(&self) -> Result<()> {
+        self.conn.execute(
+            "CREATE TABLE IF NOT EXISTS display_settings(
+                id INTEGER PRIMARY KEY CHECK(id=1),
+                language INTEGER NOT NULL CHECK(language BETWEEN 0 AND 2),
+                theme INTEGER NOT NULL CHECK(theme BETWEEN 0 AND 2),
+                show_paths INTEGER NOT NULL CHECK(show_paths IN(0,1)))",
+            params![],
+        )?;
+        Ok(())
+    }
+
+    pub fn display_settings(&self) -> Result<DisplaySettings> {
+        self.prepare_display()?;
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT language,theme,show_paths FROM display_settings WHERE id=1",
+                params![],
+                |r| {
+                    Ok(DisplaySettings {
+                        language: r.get(0)?,
+                        theme: r.get(1)?,
+                        show_paths: r.get(2)?,
+                    })
+                },
+            )
+            .optional()?
+            .unwrap_or_default())
+    }
+
+    pub fn save_display_settings(&self, value: DisplaySettings) -> Result<()> {
+        self.prepare_display()?;
+        self.conn.execute(
+            "INSERT INTO display_settings(id,language,theme,show_paths) VALUES(1,?1,?2,?3)
+             ON CONFLICT(id) DO UPDATE SET language=excluded.language,theme=excluded.theme,show_paths=excluded.show_paths",
+            params![value.language,value.theme,value.show_paths])?;
+        Ok(())
+    }
+}

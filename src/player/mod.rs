@@ -3,6 +3,7 @@ mod audio_tests;
 mod frames;
 mod vlc_ffi;
 
+use crate::locale::tr;
 use crate::{scanner, volume};
 pub use frames::Frame;
 use std::{
@@ -435,7 +436,7 @@ impl VlcPlayer {
             0,
             Track {
                 id: -1,
-                name: "Выключены".into(),
+                name: tr("Выключены", "Off").into(),
             },
         );
         tracks
@@ -464,7 +465,7 @@ impl VlcPlayer {
                 out.push(Track {
                     id: node.id,
                     name: if name.is_empty() {
-                        format!("Дорожка {}", node.id)
+                        format!("{} {}", tr("Дорожка", "Track"), node.id)
                     } else {
                         name
                     },

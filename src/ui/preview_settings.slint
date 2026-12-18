@@ -1,48 +1,137 @@
 import { Theme } from "common.slint";
-import { Setting } from "player_menu.slint";
+
+component Selector inherits Rectangle {
+    in property <string> label;
+    in property <[string]> choices;
+    in property <int> selected;
+    callback select(int);
+    height: 38px;
+    Text { x: 0px; font-size: 14px; font-weight: 550; color: Theme.fg; text: root.label; }
+    Rectangle {
+        x: parent.width - self.width; width: 312px; border-radius: 19px; background: Theme.panel;
+        private property <length> slot: (self.width - 6px) / 3;
+        Rectangle {
+            width: parent.slot; height: 32px; x: 3px + root.selected * self.width;
+            border-radius: 16px; background: Theme.fg;
+            animate x { duration: 145ms; easing: ease-out; }
+        }
+        for option[i] in root.choices: Rectangle {
+            width: parent.slot; height: 32px; x: 3px + i * self.width; border-radius: 16px;
+            background: i != root.selected && target.has-hover ? Theme.hover : transparent;
+            accessible-role: button; accessible-label: root.label + " · " + option;
+            accessible-checkable: true; accessible-checked: i == root.selected;
+            accessible-action-default => { root.select(i); }
+            Text {
+                text: option; font-size: 13px; font-weight: 550;
+                color: i == root.selected ? Theme.bg : Theme.fg;
+            }
+            target := TouchArea { mouse-cursor: pointer; clicked => { root.select(i); } }
+        }
+    }
+}
+
+component Preference inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> checked;
+    in property <bool> link;
+    in property <string> version;
+    in property <bool> badge;
+    callback activate();
+    height: 44px; border-radius: 11px;
+    accessible-role: button; accessible-label: label + " " + version;
+    accessible-checkable: !link; accessible-checked: checked;
+    accessible-action-default => { root.activate(); }
+    background: hit.has-hover ? Theme.hover : link ? Theme.panel : transparent;
+    Image { x: 10px; width: 20px; height: 20px; source: root.icon; colorize: Theme.fg; }
+    Text { x: 42px; text: root.label; color: Theme.fg; font-size: 14px; font-weight: 500; }
+    if !link: Rectangle {
+        x: parent.width - 51px; width: 40px; height: 23px; border-radius: 12px;
+        background: root.checked ? Theme.accent : Theme.switch-off;
+        Rectangle {
+            width: 19px; height: 19px; border-radius: 10px; background: white;
+            x: root.checked ? 19px : 2px;
+            animate x { duration: Theme.quick; easing: ease-out; }
+        }
+    }
+    if link: Rectangle {
+        Image { x: parent.width - 29px; width: 16px; height: 16px; colorize: Theme.muted; source: @image-url("icons/right.svg"); }
+        ver := Text { x: parent.width - self.width - 39px; color: Theme.muted; text: root.version; font-size: 13px; }
+        if root.badge: Rectangle { x: ver.x - 16px; width: 8px; height: 8px; border-radius: 4px; background: Theme.accent; }
+    }
+    hit := TouchArea { mouse-cursor: pointer; clicked => { root.activate(); } }
+}
 
 export component PreviewSettingsPanel inherits Rectangle {
     in property <bool> autoplay;
     in property <bool> history;
     in property <bool> failed;
+    in property <int> language;
+    in property <string> installed;
+    in property <string> latest;
     callback save(bool, bool);
+    callback display(int, int, bool);
+    callback updates();
     callback dismiss();
-    width: 388px; height: failed ? 240px : 212px; border-radius: 18px;
-    border-width: 1px; border-color: Theme.line; background: #1c1c1c;
-    drop-shadow-color: #00000064; drop-shadow-blur: 20px; drop-shadow-offset-y: 5px;
+    width: 444px; height: failed ? 418px : 394px; border-radius: 20px;
+    border-width: 1px; border-color: Theme.line; background: Theme.dialog;
+    drop-shadow-color: Theme.shadow; drop-shadow-blur: 24px; drop-shadow-offset-y: 6px;
     TouchArea {}
     Text {
-        x: 20px; y: 18px; height: 24px; text: "Превью в каталоге";
-        font-size: 18px; font-weight: 700; color: Theme.fg;
+        x: 21px; y: 17px; height: 26px; text: @tr("Settings");
+        font-size: 20px; font-weight: 700; color: Theme.fg;
     }
     Rectangle {
-        x: parent.width - 46px; y: 12px; height: 34px; width: 34px; border-radius: 17px;
+        x: parent.width - 49px; y: 13px; height: 34px; width: 34px; border-radius: 17px;
         background: close-hit.has-hover ? Theme.hover : transparent;
-        accessible-role: button; accessible-label: "Закрыть";
+        accessible-role: button; accessible-label: @tr("Close");
         accessible-action-default => { root.dismiss(); }
-        Image { source: @image-url("icons/clear.svg"); colorize: Theme.fg; width: 21px; height: 21px; }
+        Image { source: @image-url("icons/clear.svg"); colorize: Theme.fg; width: 20px; height: 20px; }
         close-hit := TouchArea { mouse-cursor: pointer; clicked => { root.dismiss(); } }
     }
-    Setting {
-        x: 10px; y: 52px; width: parent.width - 20px; border-radius: 10px;
-        icon: @image-url("icons/film.svg"); label: "Воспроизводить при наведении";
-        toggle: true; checked: root.autoplay;
+    Selector {
+        x: 21px; y: 59px; width: parent.width - 42px;
+        label: @tr("Language"); choices: [@tr("System"), "Русский", "English"]; selected: root.language;
+        select(i) => { root.display(i, Theme.mode, Theme.show-paths); }
+    }
+    Selector {
+        x: 21px; y: 107px; width: parent.width - 42px;
+        label: @tr("Theme"); choices: [@tr("System default"), @tr("Dark"), @tr("Light")]; selected: Theme.mode;
+        select(i) => { root.display(root.language, i, Theme.show-paths); }
+    }
+    Rectangle { y: 160px; height: 1px; width: parent.width - 42px; background: Theme.line; }
+    Preference {
+        x: 11px; y: 167px; width: parent.width - 22px;
+        icon: @image-url("icons/folder.svg"); label: @tr("Show file paths on cards");
+        checked: Theme.show-paths;
+        activate => { root.display(root.language, Theme.mode, !Theme.show-paths); }
+    }
+    Preference {
+        x: 11px; y: 211px; width: parent.width - 22px;
+        icon: @image-url("icons/film.svg"); label: @tr("Play previews on hover");
+        checked: root.autoplay;
         activate => { root.save(!root.autoplay, root.history); }
     }
-    Setting {
-        x: 10px; y: 100px; width: parent.width - 20px; border-radius: 10px;
-        icon: @image-url("icons/history.svg"); label: "Сохранять в «Недавних»";
-        toggle: true; checked: root.history;
+    Preference {
+        x: 11px; y: 255px; width: parent.width - 22px;
+        icon: @image-url("icons/history.svg"); label: @tr("Save previews to Recent");
+        checked: root.history;
         activate => { root.save(root.autoplay, !root.history); }
     }
     Text {
-        x: 20px; y: 152px; width: parent.width - 40px; height: 42px;
-        color: Theme.muted; font-size: 13px; wrap: word-wrap;
-        text: root.history ? "После 5 секунд просмотра Frame запомнит, где вы остановились в карточке."
-            : "Просмотр в карточке не меняет историю. Обычный плеер по-прежнему запоминает позицию.";
+        x: 21px; y: 301px; width: parent.width - 42px; height: 19px;
+        color: Theme.muted; font-size: 13px;
+        text: root.history ? @tr("Frame remembers your position after 5 seconds of preview.")
+            : @tr("Only playback in the player updates your history.");
+    }
+    Preference {
+        x: 16px; y: 333px; width: parent.width - 32px;
+        icon: @image-url("icons/update.svg"); label: @tr("Updates"); link: true;
+        version: root.latest == "" ? "Frame " + root.installed : @tr("Available · ") + root.latest;
+        badge: root.latest != ""; activate => { root.updates(); }
     }
     if root.failed: Text {
-        x: 20px; y: 201px; height: 20px; font-size: 13px; color: #ff839a;
-        text: "Не удалось сохранить настройки. Повторите попытку.";
+        x: 20px; y: 383px; height: 20px; font-size: 13px; color: Theme.danger;
+        text: @tr("Couldn’t save settings. Try again.");
     }
 }

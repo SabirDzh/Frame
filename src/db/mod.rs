@@ -1,7 +1,7 @@
 mod notes;
 pub use notes::VideoNote;
 mod playback;
-pub use playback::PreviewSettings;
+pub use playback::{DisplaySettings, PreviewSettings};
 mod queue;
 mod selection;
 mod videos;
@@ -105,6 +105,14 @@ impl Db {
             params![],
         )?;
         notes::prepare(&conn)?;
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS created_folders(rel_dir TEXT PRIMARY KEY NOT NULL)",
+            params![],
+        )?;
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS recycled(video_id INTEGER PRIMARY KEY REFERENCES videos(id) ON DELETE CASCADE)",
+            params![],
+        )?;
         videos::prepare_title_order(&conn)?;
         Ok(Self { conn })
     }

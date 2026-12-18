@@ -1,7 +1,9 @@
+pub(crate) mod manage;
 use super::{AppWindow, Crumb, FolderData, Request, cards::Cards, picker::PickerState};
+use local_video_library::locale::tr;
 use local_video_library::{
     config::AppPaths,
-    db::{Db, FeedQuery, PreviewSettings, QueueCounts, SavedLibraryRoot},
+    db::{Db, DisplaySettings, FeedQuery, PreviewSettings, QueueCounts, SavedLibraryRoot},
     scanner::{
         media_tools::MediaTools,
         worker::{IndexEvent, IndexerController, Phase},
@@ -14,6 +16,9 @@ use std::{
     sync::mpsc::{Receiver, Sender},
 };
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+const INDEX_ERROR: &str =
+    "Индексация недоступна. Проверьте доступ к библиотеке и другие окна Frame.";
+const DB_ERROR: &str = "Не удалось загрузить библиотеку. Проверьте доступ к базе.";
 const TOOLS_ERROR: &str = "Не удалось запустить FFmpeg или FFprobe. Проверьте установку Frame.";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -37,6 +42,7 @@ pub struct Library {
     paths: AppPaths,
     db: Db,
     previews: PreviewSettings,
+    pub display: DisplaySettings,
     root: Option<SavedLibraryRoot>,
     picker: PickerState,
     worker: Option<IndexerController>,
@@ -67,6 +73,7 @@ impl Library {
             paths,
             db,
             previews,
+            display: registry.display_settings()?,
             root,
             picker: PickerState::default(),
             worker: None,
@@ -103,7 +110,8 @@ impl Library {
                 .is_some_and(|r| r.relative_root.is_empty())
         {
             return format!(
-                "Диск {}",
+                "{} {}",
+                tr("Диск", "Drive"),
                 path.display().to_string().trim_start_matches(r"\\?\")
             );
         }
@@ -147,8 +155,9 @@ impl Library {
         self.view += 1;
         let view = self.view;
         let root = self.root.clone();
+        let session = self.session;
         self.send(move |w| {
-            crate::share::bind_catalog(&w, root, view);
+            crate::share::bind_catalog(&w, root, session);
             w.set_loading(true);
             w.set_working(false);
             w.set_found(0);
@@ -164,11 +173,14 @@ impl Library {
         if matches!(self.mount, Some(VolumeStatus::Available(_))) {
             let tx = self.tx.clone();
             let session = self.session;
-            let worker = MediaTools::installed().map_err(|_| TOOLS_ERROR).and_then(|tools| {
-                IndexerController::start_notifying(self.paths.clone(), tools, move |event| {
-                    let _ = tx.send(Request::Index(session, event));
-                }).map_err(|_| "Индексация недоступна. Проверьте доступ к библиотеке и другие окна Frame.")
-            });
+            let worker = MediaTools::installed()
+                .map_err(|_| TOOLS_ERROR)
+                .and_then(|tools| {
+                    IndexerController::start_notifying(self.paths.clone(), tools, move |event| {
+                        let _ = tx.send(Request::Index(session, event));
+                    })
+                    .map_err(|_| INDEX_ERROR)
+                });
             match worker {
                 Ok(w) => self.worker = Some(w),
                 Err(message) => self.problem = message.into(),
@@ -227,17 +239,25 @@ impl Library {
             0.
         };
         let text = if working && state.as_ref().is_some_and(|s| s.player_active) {
-            "Индексация приостановлена".into()
+            tr("Индексация приостановлена", "Indexing paused").into()
         } else if scanning {
             String::new()
         } else if paused {
-            format!("Пауза  ·  {completed} из {total}")
+            format!(
+                "{}  ·  {completed} {} {total}",
+                tr("Пауза", "Paused"),
+                tr("из", "of")
+            )
         } else if phase == Phase::Scanning {
-            "Обновление списка…".into()
+            tr("Обновление списка…", "Refreshing library…").into()
         } else if working {
-            format!("Превью  ·  {completed} из {total}")
+            format!(
+                "{}  ·  {completed} {} {total}",
+                tr("Превью", "Previews"),
+                tr("из", "of")
+            )
         } else if failures > 0 {
-            format!("Без превью  ·  {failures}")
+            format!("{}  ·  {failures}", tr("Без превью", "No preview"))
         } else {
             String::new()
         };
@@ -246,9 +266,31 @@ impl Library {
         let problem = if state.as_ref().is_some_and(|s| s.tools_unavailable) {
             TOOLS_ERROR.into()
         } else if phase == Phase::Faulted {
-            "Ошибка индексации. Проверьте доступ к папке.".into()
+            tr(
+                "Ошибка индексации. Проверьте доступ к папке.",
+                "Indexing failed. Check folder access.",
+            )
+            .into()
         } else {
             self.problem.clone()
+        };
+        let problem = match problem.as_str() {
+            TOOLS_ERROR => tr(
+                TOOLS_ERROR,
+                "Couldn’t start FFmpeg or FFprobe. Check the Frame installation.",
+            )
+            .to_owned(),
+            INDEX_ERROR => tr(
+                INDEX_ERROR,
+                "Indexing unavailable. Check folder access and other Frame windows.",
+            )
+            .to_owned(),
+            DB_ERROR => tr(
+                DB_ERROR,
+                "Couldn’t load the library. Check database access.",
+            )
+            .to_owned(),
+            _ => problem,
         };
         self.send(move |w| {
             w.set_offline(offline);
@@ -324,6 +366,28 @@ impl Library {
 
     fn handle(&mut self, msg: Request) -> Result<()> {
         match msg {
+            Request::Display(value) => {
+                let changed = self.display.language != value.language;
+                let saved = Db::open(&self.base.db)
+                    .and_then(|db| db.save_display_settings(value))
+                    .is_ok();
+                if saved {
+                    self.display = value;
+                }
+                let previous = self.display;
+                self.send(move |w| {
+                    if !saved {
+                        let _ = super::apply_display(&w, previous);
+                    }
+                    w.set_preview_settings_error(!saved);
+                });
+                if changed {
+                    self.status();
+                    let label = self.label();
+                    self.send(move |w| w.set_source_name(label.into()));
+                    self.load_view(false)?;
+                }
+            }
             Request::PreviewSettings(settings) => {
                 let result =
                     Db::open(&self.base.db).and_then(|db| db.save_preview_settings(settings));
@@ -341,7 +405,11 @@ impl Library {
                 if result.is_err() {
                     self.send(|w| {
                         w.set_choose_error(
-                            "Не удалось открыть папку. Выберите доступную локальную папку.".into(),
+                            tr(
+                                "Не удалось открыть папку. Выберите доступную локальную папку.",
+                                "Couldn’t open this folder. Choose an accessible local folder.",
+                            )
+                            .into(),
                         );
                         w.invoke_directory_ready();
                     });
@@ -441,7 +509,7 @@ impl Library {
     }
 
     fn error(&mut self) {
-        self.problem = "Не удалось загрузить библиотеку. Проверьте доступ к базе.".into();
+        self.problem = DB_ERROR.into();
         self.status();
     }
 
@@ -467,6 +535,10 @@ impl Library {
                 if !playback.visible() && self.preparation == Preparation::Ready =>
             {
                 Advance::Play(id, handoff)
+            }
+            Some(Request::Manage(command)) => {
+                self.manage(command, playback.visible());
+                Advance::Stay
             }
             Some(Request::Note(event)) => playback.note(&self.db, &self.ui, event)?,
             Some(Request::Translation(event)) => {
@@ -636,6 +708,8 @@ impl Library {
                 msg,
                 Some(
                     Request::Hover(_)
+                        | Request::Manage(_)
+                        | Request::Display(_)
                         | Request::PreviewSettings(_)
                         | Request::Play(_)
                         | Request::Quit
@@ -729,6 +803,13 @@ mod tests {
         std::fs::create_dir_all(&base.logs).unwrap();
         let (tx, _) = std::sync::mpsc::channel();
         let mut library = Library::open(base.clone(), tx.clone(), Weak::default()).unwrap();
+        assert_eq!(library.display, DisplaySettings::default());
+        let display = DisplaySettings {
+            language: 2,
+            theme: 1,
+            show_paths: false,
+        };
+        library.handle(Request::Display(display)).unwrap();
         let settings = PreviewSettings {
             autoplay: true,
             history: false,
@@ -744,6 +825,17 @@ mod tests {
         let reloaded = Library::open(base.clone(), tx, Weak::default()).unwrap();
         assert_ne!(reloaded.paths.db, base.db);
         assert_eq!(reloaded.previews, settings);
+        assert_eq!(reloaded.display, display);
+        let registry = Db::open(&base.db).unwrap();
+        assert!(
+            registry
+                .save_display_settings(DisplaySettings {
+                    theme: 3,
+                    ..display
+                })
+                .is_err()
+        );
+        assert_eq!(registry.display_settings().unwrap(), display);
     }
 
     #[test]

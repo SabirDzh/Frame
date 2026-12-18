@@ -1,70 +1,104 @@
-import { Action, Theme } from "common.slint";
+import { Action, Theme, ScanRing } from "common.slint";
+
+export enum UpdateStatus { idle, available, current, ahead, missing, limited, invalid, incomplete, unavailable, offline, changed-release, unsupported, permission, verifying, downloading, checksum, storage, write-error, failed, restart-error, preparing, restarting, start-error, restored, installed }
 
 export component UpdatePanel inherits Rectangle {
     in property <string> installed;
     in property <string> latest;
-    in property <string> status;
+    in property <UpdateStatus> status;
+    private property <string> description:
+        status == UpdateStatus.available ? @tr("Update available") :
+        status == UpdateStatus.current ? @tr("Frame is up to date") :
+        status == UpdateStatus.ahead ? @tr("Your version is newer than the latest release") :
+        status == UpdateStatus.missing ? @tr("No release is available on GitHub yet") :
+        status == UpdateStatus.limited ? @tr("GitHub request limit reached. Try again later.") :
+        status == UpdateStatus.invalid ? @tr("Couldn’t read the release version") :
+        status == UpdateStatus.incomplete ? @tr("There is no build for your system yet") :
+        status == UpdateStatus.unavailable ? @tr("GitHub is unavailable. Try again later.") :
+        status == UpdateStatus.offline ? @tr("Couldn’t connect to GitHub. Try again later.") :
+        status == UpdateStatus.changed-release ? @tr("Release changed. Check for updates again.") :
+        status == UpdateStatus.unsupported ? @tr("No verified build for this platform.") :
+        status == UpdateStatus.permission ? @tr("Check write access to the Frame folder.") :
+        status == UpdateStatus.verifying ? @tr("Verifying and extracting…") :
+        status == UpdateStatus.downloading ? @tr("Downloading Frame") + "  ·  " + progress + "%" :
+        status == UpdateStatus.checksum ? @tr("SHA-256 verification failed. Download again.") :
+        status == UpdateStatus.storage ? @tr("Not enough space for the update.") :
+        status == UpdateStatus.write-error ? @tr("Couldn’t write the update to the Frame folder.") :
+        status == UpdateStatus.failed ? @tr("Couldn’t download or verify the build. Your version is unchanged.") :
+        status == UpdateStatus.restart-error ? @tr("Couldn’t prepare to restart Frame.") :
+        status == UpdateStatus.preparing ? @tr("Preparing download…") :
+        status == UpdateStatus.restarting ? @tr("Installing and restarting Frame…") :
+        status == UpdateStatus.start-error ? @tr("Couldn’t start the download.") :
+        status == UpdateStatus.restored ? @tr("Update failed. The previous version was restored.") :
+        status == UpdateStatus.installed ? @tr("Update installed") :
+        "";
     in property <bool> checking;
     in property <bool> installing;
     in property <int> progress;
     callback install();
     callback dismiss();
+    callback back();
     callback check();
-    width: 364px; height: root.latest == "" ? 172px : 224px; border-radius: 18px;
-    border-width: 1px; border-color: Theme.line; background: #1c1c1c;
-    drop-shadow-color: #00000064; drop-shadow-blur: 20px; drop-shadow-offset-y: 5px;
-    TouchArea {} // Keep clicks on the panel from reaching the library.
-    Text {
-        x: 20px; y: 18px; height: 24px; text: "Обновления";
-        font-size: 18px; font-weight: 700; color: Theme.fg;
-    }
+    private property <bool> available: latest != "";
+    width: 444px; height: 332px; border-radius: 20px;
+    border-width: 1px; border-color: Theme.line; background: Theme.dialog;
+    drop-shadow-color: Theme.shadow; drop-shadow-blur: 24px; drop-shadow-offset-y: 6px;
+    TouchArea {}
+    Text { y: 20px; height: 23px; text: @tr("Updates"); font-size: 17px; font-weight: 650; color: Theme.fg; }
     if !root.installing: Rectangle {
-        x: parent.width - 46px; y: 12px; height: 34px; width: 34px; border-radius: 17px;
-        background: close-hit.has-hover ? Theme.hover : transparent;
-        accessible-role: button; accessible-label: "Закрыть";
-        accessible-action-default => { root.dismiss(); }
-        Image { source: @image-url("icons/clear.svg"); colorize: Theme.fg; width: 21px; height: 21px; }
-        close-hit := TouchArea { mouse-cursor: pointer; clicked => { root.dismiss(); } }
+        for label[i] in [@tr("Settings"), @tr("Close")]: Rectangle {
+            x: i == 0 ? 14px : parent.width - 48px; y: 14px; height: 34px; width: 34px; border-radius: 17px;
+            background: hit.has-hover ? Theme.hover : transparent;
+            accessible-role: button; accessible-label: label;
+            function invoke() { if i == 0 { root.back(); } else { root.dismiss(); } }
+            accessible-action-default => { self.invoke(); }
+            Image { source: i == 0 ? @image-url("icons/back.svg") : @image-url("icons/clear.svg"); colorize: Theme.fg; width: 21px; height: 21px; }
+            hit := TouchArea { mouse-cursor: pointer; clicked => { parent.invoke(); } }
+        }
+    }
+    Rectangle {
+        y: 63px; width: 70px; height: 70px; border-radius: 21px; background: Theme.panel;
+        if root.checking: ScanRing { width: 41px; }
+        if !root.checking: Image { source: @image-url("icons/mark.svg"); width: 58px; height: 58px; }
     }
     Text {
-        x: 20px; y: 52px; height: 20px; font-size: 14px; color: Theme.muted;
-        text: "Установлена версия " + root.installed;
+        y: 143px; height: 25px; color: Theme.fg; font-size: 19px; font-weight: 650;
+        text: "Frame " + root.installed + (root.available ? "  →  " + root.latest : "");
     }
     Text {
-        x: 20px; y: 75px; width: parent.width - 40px;
-        height: 38px; wrap: word-wrap;
-        font-size: 14px; color: Theme.fg; overflow: elide; vertical-alignment: top;
-        text: root.checking ? "Проверяем GitHub…" : root.status;
+        y: 175px; height: 40px; width: parent.width - 48px; horizontal-alignment: center;
+        vertical-alignment: center; wrap: word-wrap; font-size: 14px; font-weight: 500; color: Theme.fg;
+        text: root.checking ? @tr("Checking GitHub…") : root.description;
     }
-    if root.latest != "" && !root.installing: Text {
-        x: 20px; y: 116px; width: parent.width - 40px; height: 36px;
-        wrap: word-wrap; font-size: 13px; color: Theme.muted;
-        text: "Frame установит обновление и перезапустится. Библиотека и история сохранятся.";
+    if !root.installing && root.available: Text {
+        y: 217px; width: parent.width - 60px; height: 38px;
+        wrap: word-wrap; font-size: 13px; color: Theme.muted; horizontal-alignment: center;
+        text: @tr("Frame will install the update and restart. Your library and watch history will be preserved.");
     }
     if root.installing: Rectangle {
-        x: 20px; y: 123px; height: 5px; width: parent.width - 40px;
-        background: #414141; border-radius: 3px;
+        y: 232px; height: 6px; width: parent.width - 56px;
+        background: Theme.line; border-radius: 3px;
         accessible-role: progress-indicator; accessible-value: root.progress;
         Rectangle {
-            x: 0px; height: parent.height; width: parent.width * root.progress / 100;
+            x: 0px; height: parent.height; width: parent.width * clamp(root.progress, 0, 100) / 100;
             background: Theme.accent; border-radius: 3px;
-            animate width { duration: 110ms; }
+            animate width { duration: Theme.quick; }
         }
         Text {
-            x: 0px; y: 22px; width: parent.width; height: 45px; font-size: 13px;
-            color: Theme.muted; wrap: word-wrap;
-            text: "После проверки Frame автоматически перезапустится.";
+            y: 26px; width: parent.width; height: 45px; font-size: 13px;
+            color: Theme.muted; horizontal-alignment: center; wrap: word-wrap;
+            text: @tr("Frame will restart automatically after verification.");
         }
     }
     if !root.installing: Action {
-        x: 20px; y: root.height - 60px; width: 150px; height: 39px;
+        x: root.available ? 21px : (parent.width - self.width) / 2; y: 270px; width: 195px;
         usable: !root.checking; icon: @image-url("icons/update.svg");
-        label: "Проверить"; primary: root.latest == "";
+        label: @tr("Check"); primary: !root.available;
         activated => { root.check(); }
     }
-    if root.latest != "" && !root.installing: Action {
-        x: parent.width - self.width - 20px; y: root.height - 60px; width: 164px; height: 39px;
-        primary: true; label: "Обновить"; has-icon: false; usable: !root.checking;
+    if root.available && !root.installing: Action {
+        x: parent.width - self.width - 21px; y: 270px; width: 195px;
+        primary: true; label: @tr("Update"); has-icon: false; usable: !root.checking;
         activated => { root.install(); }
     }
 }

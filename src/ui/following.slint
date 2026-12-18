@@ -11,7 +11,7 @@ component Choice inherits Rectangle {
     in property <bool> compact;
     callback choose(string);
     accessible-role: button;
-    accessible-label: "Смотреть " + video.title;
+    accessible-label: @tr("Watch ") + video.title;
     accessible-action-default => { if root.video.key != "" { root.choose(root.video.key); } }
     highlight := CardHighlight {
         y: -root.gutter / 2; height: parent.height + root.gutter / 2;
@@ -24,9 +24,9 @@ component Choice inherits Rectangle {
         if root.video.ready: Image {
             width: 100%; height: 100%; source: root.video.preview; image-fit: cover;
         }
-        if !root.video.ready: Image {
+        if !root.video.ready && root.video.failed: Image {
             width: 32px; height: 32px; colorize: Theme.faint;
-            source: root.video.failed ? @image-url("icons/alert.svg") : @image-url("icons/film.svg");
+            source: @image-url("icons/alert.svg");
         }
         if root.video.duration != "": Rectangle {
             x: parent.width - self.width - 7px; y: parent.height - self.height - 8px;
@@ -52,12 +52,13 @@ component Choice inherits Rectangle {
         max-lines: 2; wrap: word-wrap; overflow: elide;
     }
     folder := Text {
+        visible: Theme.show-paths;
         x: art.x; y: title.y + title.height + 5px; width: art.width;
         text: root.video.folder; color: highlight.secondary;
         font-size: root.compact ? 12px : 14px; overflow: elide;
     }
     Text {
-        x: art.x; y: folder.y + folder.height + 2px; width: art.width;
+        x: art.x; y: folder.y + (Theme.show-paths ? folder.height + 2px : 0px); width: art.width;
         text: root.video.detail; color: highlight.secondary;
         font-size: root.compact ? 12px : 14px; overflow: elide;
     }
@@ -97,7 +98,7 @@ export component FollowingPanel inherits TouchArea {
     scroll-event(e) => { root.scroll-by(e.delta-y); return accept; }
     Rectangle {
         y: root.top - root.height * 0.13; height: root.panel-height + root.height * 0.13;
-        background: @linear-gradient(180deg,#00000000,#00000035 17%,#000000bf 34%,black 53%);
+        background: Theme.light ? @linear-gradient(180deg,#ffffff00,#fafafaeb 24%,Theme.bg 48%) : @linear-gradient(180deg,#00000000,#00000035 17%,#000000bf 34%,black 53%);
     }
     list := ListView {
         y: root.top; x: root.margin - root.gutter / 2;

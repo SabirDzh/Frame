@@ -55,7 +55,7 @@ export component PlayerMenu inherits Rectangle {
     in property <bool> has-next;
     in property <PlaybackOptions> options;
     in-out property <bool> lighting;
-    private property <[string]> timers: ["ВЫКЛ", "10 мин.", "15 мин.", "20 мин.", "30 мин.", "45 мин.", "60 мин.", "До конца видео"];
+    private property <[string]> timers: [@tr("OFF"), @tr("10 min"), @tr("15 min"), @tr("20 min"), @tr("30 min"), @tr("45 min"), @tr("60 min"), @tr("End of video")];
     private property <bool> timer-list: page == Page.sleep;
     private property <length> row-height: timer-list ? 48px : 44px;
     in property <[string]> audio-tracks;
@@ -70,8 +70,8 @@ export component PlayerMenu inherits Rectangle {
     private property <bool> overview: page == Page.settings;
     private property <bool> seeking: page == Page.chapters;
     private property <int> count: seeking ? chapters.length : choices.length;
-    private property <string> title: timer-list ? "Автовыключение" : seeking ? "Главы" : page == Page.speed ? "Скорость воспроизведения" :
-        page == Page.audio ? "Звуковая дорожка" : "Субтитры";
+    private property <string> title: timer-list ? @tr("Sleep timer") : seeking ? @tr("Chapters") : page == Page.speed ? @tr("Playback speed") :
+        page == Page.audio ? @tr("Audio track") : @tr("Subtitles");
     background: #09090ac9; border-radius: 12px; clip: true;
     width: overview ? 562px : timer-list ? 251px : 400px;
     height: min(available-height, overview ? 400px : 60px + row-height * count);
@@ -79,47 +79,47 @@ export component PlayerMenu inherits Rectangle {
     if root.overview: VerticalLayout {
         padding: 8px; spacing: 0px;
         Setting {
-            label: "Постоянный уровень громкости"; icon: @image-url("icons/balance.svg");
+            label: @tr("Stable volume"); icon: @image-url("icons/balance.svg");
             toggle: true; checked: root.options.balance; usable: root.options.can-balance;
-            value: self.usable ? "" : "Недоступно";
+            value: self.usable ? "" : @tr("Unavailable");
             activate => { root.action(PlayerAction.balance, self.checked ? 0 : 1); }
         }
         Setting {
-            label: "Усиление голоса"; icon: @image-url("icons/voice.svg");
+            label: @tr("Voice boost"); icon: @image-url("icons/voice.svg");
             toggle: true; checked: root.options.voice; usable: root.options.can-voice;
-            value: self.usable ? "" : "Недоступно";
+            value: self.usable ? "" : @tr("Unavailable");
             activate => { root.action(PlayerAction.voice, self.checked ? 0 : 1); }
         }
         Setting {
-            label: "Профессиональное освещение"; icon: @image-url("icons/lighting.svg");
+            label: @tr("Ambient mode"); icon: @image-url("icons/lighting.svg");
             toggle: true; checked: root.lighting;
             activate => { root.lighting = !root.lighting; }
         }
         Setting {
-            label: "Звуковая дорожка"; icon: @image-url("icons/audio.svg");
+            label: @tr("Audio track"); icon: @image-url("icons/audio.svg");
             usable: root.audio-tracks.length > 0;
             value: root.info.audio >= 0 && root.info.audio < root.audio-tracks.length ?
-                root.audio-tracks[root.info.audio] : "Нет дорожек";
+                root.audio-tracks[root.info.audio] : @tr("No tracks");
             activate => { root.page = Page.audio; }
         }
         Setting {
-            label: "Субтитры"; icon: @image-url("icons/subtitle.svg");
+            label: @tr("Subtitles"); icon: @image-url("icons/subtitle.svg");
             usable: root.subtitle-tracks.length > 1;
-            value: !self.usable ? "Недоступны" : root.info.subtitle > 0 && root.info.subtitle < root.subtitle-tracks.length ?
-                root.subtitle-tracks[root.info.subtitle] : "Выкл.";
+            value: !self.usable ? @tr("Not available") : root.info.subtitle > 0 && root.info.subtitle < root.subtitle-tracks.length ?
+                root.subtitle-tracks[root.info.subtitle] : @tr("Off");
             activate => { root.page = Page.subtitles; }
         }
         Setting {
-            label: "Перевод субтитров"; icon: @image-url("icons/translate.svg");
-            value: "Яндекс"; activate => { root.page = Page.translate; }
+            label: @tr("Subtitle translation"); icon: @image-url("icons/translate.svg");
+            value: @tr("Yandex"); activate => { root.page = Page.translate; }
         }
         Setting {
-            label: "Автовыключение"; icon: @image-url("icons/sleep.svg");
+            label: @tr("Sleep timer"); icon: @image-url("icons/sleep.svg");
             value: root.timers[root.options.sleep]; activate => { root.page = Page.sleep; }
         }
         Setting {
-            label: "Скорость воспроизведения"; icon: @image-url("icons/speed.svg");
-            value: root.info.rate == Speeds.normal ? "Обычная" : root.rates[root.info.rate];
+            label: @tr("Playback speed"); icon: @image-url("icons/speed.svg");
+            value: root.info.rate == Speeds.normal ? @tr("Normal") : root.rates[root.info.rate];
             activate => { root.page = Page.speed; }
         }
     }
@@ -140,7 +140,7 @@ export component PlayerMenu inherits Rectangle {
             if root.seeking && root.has-next: Rectangle {
                 x: parent.width - 96px; width: 88px; height: 36px;
                 background: next.has-hover ? #ffffff28 : #ffffff16; border-radius: 18px;
-                Text { x: 13px; text: "Далее"; color: white; font-size: 14px; }
+                Text { x: 13px; text: @tr("Next"); color: white; font-size: 14px; }
                 Image { x: 61px; width: 16px; height: 16px; source: @image-url("icons/chevron.svg"); }
                 next := TouchArea { mouse-cursor: pointer; clicked => { root.action(PlayerAction.next,0); } }
             }

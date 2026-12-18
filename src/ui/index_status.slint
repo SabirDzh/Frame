@@ -6,7 +6,7 @@ component ScanButton inherits ScanRing {
     callback toggle-pause();
     running: root.active && !root.paused;
     accessible-role: button;
-    accessible-label: root.paused ? "Продолжить загрузку" : "Приостановить загрузку";
+    accessible-label: root.paused ? @tr("Resume indexing") : @tr("Pause indexing");
     accessible-action-default => { if root.active { root.toggle-pause(); } }
     Rectangle {
         width: max(24px, parent.width * 0.6); height: self.width; border-radius: self.width / 2;
@@ -48,12 +48,12 @@ export component IndexStatus inherits Rectangle {
         }
         Text {
             x: 43px; width: parent.width - 188px; overflow: elide;
-            text: root.offline ? "Диск отключён. Библиотека и история сохранены." : root.problem;
+            text: root.offline ? @tr("Drive disconnected. Library and history saved.") : root.problem;
             font-size: 14px; color: Theme.fg;
         }
         Action {
             x: parent.width - self.width - 4px; height: 32px; width: 123px;
-            label: "Проверить"; has-icon: false; activated => { root.check-volume(); }
+            label: @tr("Check"); has-icon: false; activated => { root.check-volume(); }
         }
     }
     if !root.warning: Rectangle {
@@ -70,26 +70,26 @@ export component IndexStatus inherits Rectangle {
         }
         count := Text {
             x: name.x + name.width + 10px;
-            text: "·   " + root.total + " видео";
+            text: "·   " + root.total + (root.total == 1 ? @tr(" video") : @tr(" videos"));
             color: Theme.muted; font-size: 14px;
         }
         Rectangle {
             x: count.x + count.width + 8px; width: 32px; height: 32px; border-radius: 16px;
             background: scan.has-hover ? Theme.hover : transparent;
-            accessible-role: button; accessible-label: "Обновить список видео (F5)";
+            accessible-role: button; accessible-label: @tr("Refresh video list (F5)");
             accessible-action-default => { root.rescan(); }
             Image { source: @image-url("icons/update.svg"); colorize: scan.has-hover ? Theme.fg : Theme.muted; width: 18px; height: 18px; }
             scan := TouchArea { mouse-cursor: pointer; clicked => { root.rescan(); } }
             if scan.has-hover: Rectangle {
                 y: -34px; width: 207px; height: 30px; border-radius: 10px; background: Theme.popup;
-                Text { text: "Обновить список видео (F5)"; color: Theme.fg; font-size: 13px; }
+                Text { text: @tr("Refresh video list (F5)"); color: Theme.fg; font-size: 13px; }
             }
         }
         if root.working: Rectangle {
-            x: parent.width - self.width; width: 265px;
+            x: parent.width - self.width; width: min(265px, parent.width - count.x - count.width - 54px);
             Text {
                 x: 0px; y: 1px; width: parent.width - 50px; height: 25px;
-                horizontal-alignment: right; vertical-alignment: center;
+                horizontal-alignment: right; vertical-alignment: center; overflow: elide;
                 text: root.status; font-size: 13px; color: Theme.muted;
             }
             Rectangle {
@@ -107,14 +107,14 @@ export component IndexStatus inherits Rectangle {
             }
         }
         if !root.working && root.missing-previews: Rectangle {
-            x: parent.width - self.width; width: result.preferred-width + 25px;
+            x: parent.width - self.width; width: min(result.preferred-width + 25px, parent.width - count.x - count.width - 54px);
             Image {
                 x: 0px; width: 17px; height: 17px;
                 source: @image-url("icons/alert.svg");
                 colorize: Theme.muted;
             }
             result := Text {
-                x: 24px; text: root.status; font-size: 13px; color: Theme.muted;
+                x: 24px; width: parent.width - 25px; overflow: elide; text: root.status; font-size: 13px; color: Theme.muted;
             }
         }
     }
@@ -135,6 +135,6 @@ export component ScanCenter inherits Rectangle {
     Text {
         y: ring.height + 18px; height: 30px; horizontal-alignment: center;
         font-size: 19px; font-weight: 550; color: Theme.fg;
-        text: "Найдено видео  ·  " + root.found;
+        text: @tr("Videos found  ·  ") + root.found;
     }
 }

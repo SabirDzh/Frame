@@ -1,6 +1,7 @@
 use super::{Advance, AppWindow, Db, Playback, PlayerAction, Request, State, Weak, clock, send};
 use crate::{NoteAction, TimedNote};
 use local_video_library::db::{DbError, VideoNote};
+use local_video_library::locale::tr;
 use slint::ComponentHandle;
 use std::{sync::mpsc::Sender, time::Instant};
 
@@ -34,7 +35,7 @@ fn update(db: &Db, event: &Event, video: i64, pos: i64) -> Result<Vec<VideoNote>
         event
             .key
             .parse::<i64>()
-            .map_err(|_| DbError::Invalid("Заметка не найдена"))
+            .map_err(|_| DbError::Invalid(tr("Заметка не найдена", "Note not found")))
     };
     match event.op {
         NoteAction::Save if event.key.is_empty() => {
@@ -86,7 +87,10 @@ impl Playback {
         if let Err(e) = &rows {
             error = Some(match e {
                 DbError::Invalid(reason) => *reason,
-                DbError::Sql(_) => "Не удалось обновить заметки. Повторите попытку.",
+                DbError::Sql(_) => tr(
+                    "Не удалось обновить заметки. Повторите попытку.",
+                    "Couldn’t update your notes. Try again.",
+                ),
             });
         } else if event.op == NoteAction::Jump {
             let key = event.key.parse::<i64>().ok();
@@ -105,7 +109,10 @@ impl Playback {
                 });
                 return self.command(db, PlayerAction::PlayAt, fraction);
             }
-            error = Some("Переход к этому моменту недоступен");
+            error = Some(tr(
+                "Переход к этому моменту недоступен",
+                "Can’t jump to this time",
+            ));
         }
         send(ui, move |w| {
             if w.get_media_token().parse().ok() != Some(event.serial) || !w.get_taking_notes() {

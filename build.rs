@@ -1,7 +1,13 @@
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {
-    slint_build::compile("src/ui/app.slint").expect("failed to compile src/ui/app.slint");
+    slint_build::compile_with_config(
+        "src/ui/app.slint",
+        slint_build::CompilerConfiguration::new()
+            .with_bundled_translations("src/ui/lang")
+            .with_default_translation_context(slint_build::DefaultTranslationContext::None),
+    )
+    .expect("failed to compile src/ui/app.slint");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         windows_resources();
     }

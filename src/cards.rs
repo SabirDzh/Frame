@@ -36,6 +36,17 @@ fn following_detail(path: &str, added_at: i64, now: i64) -> String {
     if added_at <= 0 || added_at > now {
         return format;
     }
+    if !local_video_library::locale::russian() {
+        let age = match now - added_at {
+            0..60 => "just now".to_owned(),
+            s @ 60..3600 => format!("{} min ago", s / 60),
+            s @ 3600..86_400 => format!("{} hr ago", s / 3600),
+            s @ 86_400..2_592_000 => format!("{} d ago", s / 86_400),
+            s @ 2_592_000..31_536_000 => format!("{} mo ago", s / 2_592_000),
+            s => format!("{} yr ago", s / 31_536_000),
+        };
+        return format!("{format} · {age}");
+    }
     let age = match now - added_at {
         0..60 => "только что".to_owned(),
         secs @ 60..3600 => format!("{} мин. назад", secs / 60),
@@ -77,6 +88,7 @@ pub fn progress(card: &VideoCard) -> f32 {
 impl Tile {
     fn new(card: VideoCard, root: &str, following_at: Option<i64>) -> Self {
         let fraction = progress(&card);
+        let file_token = card.file_token().into();
         Self {
             id: card.id,
             image_name: card.thumb_path,
@@ -86,6 +98,7 @@ impl Tile {
             pending: card.status == "pending",
             data: VideoData {
                 key: card.id.to_string().into(),
+                file_token,
                 title: card.title.into(),
                 folder: if card.rel_dir.is_empty() {
                     root.into()

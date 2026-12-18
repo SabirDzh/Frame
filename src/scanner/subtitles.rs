@@ -4,6 +4,7 @@ use super::{
     media_tools::{self, MediaTools},
     source_file,
 };
+use crate::locale::tr;
 use crate::volume::{check_local_path, is_link};
 use rusqlite::{Connection, params};
 use std::{
@@ -127,7 +128,11 @@ fn sidecar(root: &Path, video: &Path, ext: &str) -> io::Result<Track> {
         return Err(invalid());
     }
     Ok(Track {
-        label: format!("Рядом с видео · {}", ext.to_uppercase()),
+        label: format!(
+            "{} · {}",
+            tr("Рядом с видео", "External"),
+            ext.to_uppercase()
+        ),
         cues: timed_text(&input),
     })
 }
@@ -207,7 +212,8 @@ fn embedded(bytes: &[u8]) -> rusqlite::Result<Vec<Track>> {
             .filter(|s| s.len() <= 12 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
             .unwrap_or_default();
         let label = format!(
-            "Дорожка {} · {} {}",
+            "{} {} · {} {}",
+            tr("Дорожка", "Track"),
             index + 1,
             codec.to_uppercase(),
             language

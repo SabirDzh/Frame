@@ -1,4 +1,5 @@
 use super::{Connection, Db, DbError, Result, params};
+use crate::locale::tr;
 
 pub struct VideoNote {
     pub id: i64,
@@ -25,7 +26,10 @@ pub(super) fn prepare(conn: &Connection) -> Result<()> {
 fn checked(body: &str) -> Result<&str> {
     let body = body.trim();
     if body.is_empty() || body.contains('\0') || body.chars().count() > 4096 {
-        return Err(DbError::Invalid("Введите от 1 до 4096 символов"));
+        return Err(DbError::Invalid(tr(
+            "Введите от 1 до 4096 символов",
+            "Enter 1 to 4096 characters",
+        )));
     }
     Ok(body)
 }
@@ -59,7 +63,7 @@ impl Db {
             params![checked(body)?, video, id],
         )? != 1
         {
-            return Err(DbError::Invalid("Заметка не найдена"));
+            return Err(DbError::Invalid(tr("Заметка не найдена", "Note not found")));
         }
         Ok(())
     }
@@ -70,7 +74,7 @@ impl Db {
             params![video, id],
         )? != 1
         {
-            return Err(DbError::Invalid("Заметка не найдена"));
+            return Err(DbError::Invalid(tr("Заметка не найдена", "Note not found")));
         }
         Ok(())
     }

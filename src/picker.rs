@@ -1,4 +1,5 @@
 use super::AppWindow;
+use local_video_library::locale::tr;
 use local_video_library::volume;
 use slint::{SharedString, Weak};
 use std::{
@@ -23,7 +24,7 @@ fn display(path: &Path) -> String {
     if let Some(home) = home()
         && let Ok(relative) = path.strip_prefix(home)
     {
-        return Path::new("Домашняя папка")
+        return Path::new(tr("Домашняя папка", "Home"))
             .join(relative)
             .display()
             .to_string();
@@ -78,10 +79,10 @@ impl PickerState {
             let mut entries = volume::local_drives()?;
             let mut names = entries
                 .iter()
-                .map(|p| format!("Диск  {}", display(p)))
+                .map(|p| format!("{}  {}", tr("Диск", "Drive"), display(p)))
                 .collect::<Vec<_>>();
             if let Some(home) = home() {
-                names.insert(0, "Домашняя папка".to_owned());
+                names.insert(0, tr("Домашняя папка", "Home").to_owned());
                 entries.insert(0, home);
             }
             (String::new(), entries, names)

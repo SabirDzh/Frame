@@ -1,5 +1,6 @@
 //! WinRT share UI associated with Frame's own HWND. No shell command, file
 //! association or app chosen on the user's behalf.
+use local_video_library::locale::tr;
 use slint::winit_030::winit::{
     raw_window_handle::{HasWindowHandle, RawWindowHandle},
     window::Window,
@@ -101,7 +102,10 @@ fn present(hwnd: HWND, file: AgileReference<StorageFile>) -> Result<()> {
                 data.SetStorageItems(&files, true)
             };
             if populate().is_err() {
-                request.FailWithDisplayText(&HSTRING::from("Не удалось открыть файл видео"))?;
+                request.FailWithDisplayText(&HSTRING::from(tr(
+                    "Не удалось открыть файл видео",
+                    "Couldn’t open the video file",
+                )))?;
             }
             Ok(())
         });

@@ -28,7 +28,7 @@ export component FolderTile inherits Rectangle {
     }
     Text {
         x: 70px; width: parent.width - 106px; y: 41px; height: 18px;
-        text: root.folder.count + " видео"; font-size: 13px; color: Theme.muted;
+        text: root.folder.count + (root.folder.count == 1 ? @tr(" video") : @tr(" videos")); font-size: 13px; color: Theme.muted;
     }
     Image {
         x: parent.width - 30px; width: 16px; height: 16px;
@@ -78,11 +78,11 @@ export component Picker inherits Rectangle {
     background: #000000a8;
     TouchArea { clicked => { root.cancel(); } }
     Rectangle {
-        background: #181818; border-color: Theme.line; border-width: 1px; border-radius: 22px;
+        background: Theme.dialog; border-color: Theme.line; border-width: 1px; border-radius: 22px;
         width: min(590px,root.width - 64px); height: min(510px,root.height - 78px);
         TouchArea {}
         Text {
-            x: 25px; y: 19px; height: 30px; text: "Выбор диска или папки";
+            x: 25px; y: 19px; height: 30px; text: @tr("Choose a drive or folder");
             font-weight: 650; color: Theme.fg; font-size: 20px;
         }
         Rectangle {
@@ -106,7 +106,7 @@ export component Picker inherits Rectangle {
                 Text {
                     x: min(0px, parent.width - self.width);
                     width: self.preferred-width; font-size: 14px; color: Theme.fg;
-                    text: root.location == "" ? "Локальные диски и папки" : root.location;
+                    text: root.location == "" ? @tr("Local drives and folders") : root.location;
                 }
             }
         }
@@ -146,7 +146,7 @@ export component Picker inherits Rectangle {
         if root.busy: ScanRing { width: 32px; }
         if !root.busy && root.entries.length == 0: Text {
             height: 26px; horizontal-alignment: center;
-            color: Theme.muted; font-size: 14px; text: "Нет вложенных папок";
+            color: Theme.muted; font-size: 14px; text: @tr("No subfolders");
         }
         Text {
             x: 25px; y: parent.height - 89px; width: parent.width - 50px; height: 20px;
@@ -154,11 +154,11 @@ export component Picker inherits Rectangle {
         }
         Action {
             x: parent.width - 280px; y: parent.height - 62px; width: 105px;
-            label: "Отмена"; has-icon: false; activated => { root.cancel(); }
+            label: @tr("Cancel"); has-icon: false; activated => { root.cancel(); }
         }
         Action {
             x: parent.width - 162px; y: parent.height - 62px; width: 140px;
-            label: "Выбрать"; primary: true; icon: @image-url("icons/check.svg");
+            label: @tr("Select"); primary: true; icon: @image-url("icons/check.svg");
             usable: !root.busy && root.location != "";
             activated => { root.browse(-3); }
         }

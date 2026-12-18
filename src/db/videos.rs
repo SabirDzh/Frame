@@ -3,7 +3,7 @@ use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 macro_rules! card_sql {
     (columns) => {
         "SELECT v.id,v.rel_path,v.rel_dir,v.title,v.duration_ms,v.thumb_path,v.status,v.error_msg,
-                v.added_at,"
+                v.added_at,v.size_bytes,v.mtime_unix,"
     };
     (feed) => {
         // Only look up progress for returned rows, not for rows skipped by OFFSET.
@@ -40,7 +40,7 @@ macro_rules! filters {
     };
     (history) => {
         concat!(
-            " WHERE p.position_ms>0 AND (?1 IS NULL OR v.rel_dir=?1)
+            " WHERE p.position_ms>0 AND (v.listed=1 OR v.id NOT IN (SELECT video_id FROM recycled)) AND (?1 IS NULL OR v.rel_dir=?1)
         AND (coalesce(v.duration_ms,0)=0 OR p.position_ms<v.duration_ms)",
             filters!(search)
         )
@@ -90,6 +90,8 @@ pub struct VideoCard {
     pub status: String,
     pub error_msg: Option<String>,
     pub added_at: i64,
+    pub size_bytes: i64,
+    pub mtime_unix: i64,
     pub position_ms: Option<i64>,
 }
 
@@ -220,6 +222,9 @@ impl ScanBatch<'_> {
             "UPDATE indexer_state SET snapshot_ready=1 WHERE id=1 AND snapshot_ready=0",
             params![],
         )?;
+        if restored > 0 {
+            tx.execute("DELETE FROM recycled WHERE EXISTS (SELECT 1 FROM videos v WHERE v.id=recycled.video_id AND v.listed=1)",params![])?;
+        }
         tx.commit()?;
         Ok(removed + restored + updated > 0)
     }
@@ -362,7 +367,7 @@ impl Db {
             .prepare_cached(concat!(
                 card_sql!(columns),
                 "p.position_ms FROM videos v LEFT JOIN playback_progress p ON p.video_id=v.id",
-                " WHERE v.id=?1 AND (v.listed=1 OR p.position_ms>0)"
+                " WHERE v.id=?1 AND (v.listed=1 OR (p.position_ms>0 AND v.id NOT IN (SELECT video_id FROM recycled)))"
             ))?
             .query_row(params![id], read_card)
             .optional()?)
@@ -376,12 +381,16 @@ impl Db {
         macro_rules! children {
             ($range:literal) => {
                 concat!(
-                    "WITH paths(tail) AS (
-                    SELECT substr(rel_dir,length(?1)+1) FROM videos
+                    "WITH paths(tail,n) AS (
+                    SELECT substr(rel_dir,length(?1)+1),1 FROM videos
                     WHERE listed=1 AND rel_dir>?1 ",
                     $range,
                     " AND (?2 IS NULL OR title_fold LIKE ?2 ESCAPE '\\')
-                 ) SELECT substr(tail,1,instr(tail||'/','/')-1) AS child,count(*)
+                    UNION ALL SELECT substr(rel_dir,length(?1)+1),0 FROM created_folders
+                    WHERE ?2 IS NULL AND rel_dir>?1 ",
+                    $range,
+                    "
+                 ) SELECT substr(tail,1,instr(tail||'/','/')-1) AS child,sum(n)
                    FROM paths GROUP BY child"
                 )
             };
@@ -440,6 +449,109 @@ fn read_card(r: &rusqlite::Row<'_>) -> rusqlite::Result<VideoCard> {
         status: r.get(6)?,
         error_msg: r.get(7)?,
         added_at: r.get(8)?,
-        position_ms: r.get(9)?,
+        size_bytes: r.get(9)?,
+        mtime_unix: r.get(10)?,
+        position_ms: r.get(11)?,
     })
+}
+
+impl VideoCard {
+    pub fn file_token(&self) -> String {
+        format!("{}:{}:{}", self.id, self.size_bytes, self.mtime_unix)
+    }
+}
+
+impl Db {
+    pub(crate) fn created_folders(&self) -> Result<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT rel_dir FROM created_folders")?;
+        Ok(stmt
+            .query_map(params![], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(crate) fn forget_folder(&self, dir: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM created_folders WHERE rel_dir=?1", params![dir])?;
+        Ok(())
+    }
+
+    pub(crate) fn record_folder(
+        &self,
+        dir: &str,
+        create: impl FnOnce() -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        use std::io::Error;
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(Error::other)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO created_folders(rel_dir) VALUES(?1)",
+            params![dir],
+        )
+        .map_err(Error::other)?;
+        create()?;
+        tx.commit().map_err(Error::other)
+    }
+
+    /// Check the card snapshot and reserve the destination before touching
+    /// disk. The id, watch history, notes and thumbnail belong to the video.
+    pub(crate) fn relocate(
+        &self,
+        card: &VideoCard,
+        target: Option<&str>,
+        apply: impl FnOnce() -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        use std::io::{Error, ErrorKind};
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(Error::other)?;
+        let changed = if let Some(path) = target {
+            let (dir, file) = path.rsplit_once('/').unwrap_or(("", path));
+            let (title, _) = file.rsplit_once('.').ok_or(ErrorKind::InvalidInput)?;
+            let folded = title.to_lowercase();
+            // Never overwrite another video's metadata, even if its disk is absent.
+            let conflict: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM videos WHERE rel_path=?1 AND id<>?2)",
+                    params![path, card.id],
+                    |r| r.get(0),
+                )
+                .map_err(Error::other)?;
+            if conflict {
+                return Err(ErrorKind::AlreadyExists.into());
+            }
+            tx.execute(
+                "UPDATE videos SET rel_path=?1,rel_dir=?2,title=?3,title_fold=?4,title_key=?5
+                WHERE id=?6 AND rel_path=?7 AND size_bytes=?8 AND mtime_unix=?9 AND listed=1",
+                params![
+                    path,
+                    dir,
+                    title,
+                    folded,
+                    title_key(&folded),
+                    card.id,
+                    card.rel_path,
+                    card.size_bytes,
+                    card.mtime_unix
+                ],
+            )
+        } else {
+            tx.execute(
+                "INSERT OR IGNORE INTO recycled(video_id) VALUES(?1)",
+                params![card.id],
+            )
+            .map_err(Error::other)?;
+            tx.execute(
+                "UPDATE videos SET listed=0
+                WHERE id=?1 AND rel_path=?2 AND size_bytes=?3 AND mtime_unix=?4 AND listed=1",
+                params![card.id, card.rel_path, card.size_bytes, card.mtime_unix],
+            )
+        }
+        .map_err(Error::other)?;
+        if changed != 1 {
+            return Err(ErrorKind::NotFound.into());
+        }
+        apply()?;
+        tx.commit().map_err(Error::other)
+    }
 }

@@ -1,6 +1,6 @@
 //! One anonymous request at launch, then only on explicit user action.
 //! This worker has neither a library handle nor access to media paths.
-use crate::AppWindow;
+use crate::{AppWindow, UpdateStatus};
 use rusqlite::{Connection, params};
 use slint::ComponentHandle;
 
@@ -138,27 +138,25 @@ fn asset(body: &str, version: &str) -> Option<Asset> {
 
 fn finish(window: &AppWindow, result: Check) {
     window.set_new_version("".into());
-    let message;
     let status = match result {
         Check::New(version) => {
-            message = format!("Доступно обновление {version}");
             window.set_new_version(version.into());
-            message.as_str()
+            UpdateStatus::Available
         }
         Check::Ahead | Check::Current => {
             if result == Check::Current {
-                "Установлена последняя версия"
+                UpdateStatus::Current
             } else {
-                "Ваша версия новее опубликованной"
+                UpdateStatus::Ahead
             }
         }
-        Check::Missing => "На GitHub пока нет релиза",
-        Check::Limited => "GitHub ограничил запросы. Повторите позже",
-        Check::Invalid => "Не удалось прочитать версию релиза",
-        Check::Incomplete => "На GitHub ещё нет сборки для вашей системы",
-        Check::Unavailable => "GitHub недоступен. Повторите позже",
+        Check::Missing => UpdateStatus::Missing,
+        Check::Limited => UpdateStatus::Limited,
+        Check::Invalid => UpdateStatus::Invalid,
+        Check::Incomplete => UpdateStatus::Incomplete,
+        Check::Unavailable => UpdateStatus::Unavailable,
     };
-    window.set_update_status(status.into());
+    window.set_update_status(status);
     window.set_checking_updates(false);
 }
 
@@ -215,16 +213,15 @@ fn prepare(
     version: &str,
     cancel: &AtomicBool,
     ui: &slint::Weak<AppWindow>,
-) -> Result<install::Staged, &'static str> {
+) -> Result<install::Staged, UpdateStatus> {
     // Re-check the exact offer on click. Never silently install a different
     // release, or trust a stale tag after a release was withdrawn.
-    let (code, body) = fetch().ok_or("Нет связи с GitHub. Повторите позже.")?;
+    let (code, body) = fetch().ok_or(UpdateStatus::Offline)?;
     if compare(VERSION, code, &body) != Check::New(version.to_owned()) {
-        return Err("Релиз изменился. Проверьте обновления ещё раз.");
+        return Err(UpdateStatus::ChangedRelease);
     }
-    let asset = asset(&body, version).ok_or("Нет проверенной сборки для этой платформы.")?;
-    let stage = install::Staged::new(version)
-        .map_err(|_| "Папка Frame недоступна для обновления. Проверьте права на запись.")?;
+    let asset = asset(&body, version).ok_or(UpdateStatus::Unsupported)?;
+    let stage = install::Staged::new(version).map_err(|_| UpdateStatus::Permission)?;
     package::receive(&asset, stage.dir(), |percent| {
         if cancel.load(Ordering::Acquire) {
             return Err(io::Error::other("Cancelled"));
@@ -232,24 +229,23 @@ fn prepare(
         let _ = ui.upgrade_in_event_loop(move |w| {
             w.set_update_progress(percent.min(100));
             if percent > 100 {
-                w.set_update_status("Проверяем и распаковываем…".into());
+                w.set_update_status(UpdateStatus::Verifying);
             } else {
-                w.set_update_status(format!("Загрузка Frame  ·  {percent}%").into());
+                w.set_update_status(UpdateStatus::Downloading);
             }
         });
         Ok(())
     })
     .map_err(|e| match e.kind() {
-        io::ErrorKind::InvalidData => "Проверка SHA-256 не пройдена. Повторите загрузку.",
-        io::ErrorKind::StorageFull => "Не хватает места для обновления.",
-        io::ErrorKind::PermissionDenied => "Не удалось записать обновление в папку Frame.",
-        _ => "Не удалось загрузить или проверить сборку. Ваша версия сохранена.",
+        io::ErrorKind::InvalidData => UpdateStatus::Checksum,
+        io::ErrorKind::StorageFull => UpdateStatus::Storage,
+        io::ErrorKind::PermissionDenied => UpdateStatus::WriteError,
+        _ => UpdateStatus::Failed,
     })?;
     #[cfg(windows)]
     let stage = {
         let mut job = stage;
-        job.seal()
-            .map_err(|_| "Не удалось подготовить перезапуск Frame.")?;
+        job.seal().map_err(|_| UpdateStatus::RestartError)?;
         job
     };
     Ok(stage)
@@ -275,7 +271,7 @@ pub(super) fn bind(window: &AppWindow) -> Updater {
         }
         window.set_installing(true);
         window.set_update_progress(0);
-        window.set_update_status("Подготовка загрузки…".into());
+        window.set_update_status(UpdateStatus::Preparing);
         cancel.store(false, Ordering::Release);
         let (ui, prepared, cancel) = (weak.clone(), prepared.clone(), cancel.clone());
         let work = std::thread::Builder::new()
@@ -291,12 +287,12 @@ pub(super) fn bind(window: &AppWindow) -> Updater {
                     }
                     match result {
                         Ok(job) => {
-                            w.set_update_status("Устанавливаем и перезапускаем Frame…".into());
+                            w.set_update_status(UpdateStatus::Restarting);
                             *prepared.lock().unwrap() = Some(job);
                             let _ = slint::quit_event_loop();
                         }
                         Err(message) => {
-                            w.set_update_status(message.into());
+                            w.set_update_status(message);
                             w.set_installing(false);
                             w.set_update_progress(0);
                         }
@@ -306,7 +302,7 @@ pub(super) fn bind(window: &AppWindow) -> Updater {
         match work {
             Ok(handle) => *worker.borrow_mut() = Some(handle),
             Err(_) => {
-                window.set_update_status("Не удалось начать загрузку.".into());
+                window.set_update_status(UpdateStatus::StartError);
                 window.set_installing(false);
             }
         }
@@ -319,7 +315,7 @@ pub(super) fn bind(window: &AppWindow) -> Updater {
         }
     });
     if let Some(message) = install::startup_notice() {
-        window.set_update_status(message.into());
+        window.set_update_status(message);
         window.invoke_show_update_result();
     } else {
         start(window);

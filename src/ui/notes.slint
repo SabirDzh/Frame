@@ -45,23 +45,24 @@ export component NotesPanel inherits Rectangle {
     panel := Rectangle {
         width: clamp(parent.width * 0.32, 362px, 464px);
         height: parent.height - 44px; x: parent.width - self.width - 16px; y: 22px;
-        border-radius: 20px; background: #101011f5;
-        border-width: 1px; border-color: #ffffff19;
+        border-radius: 20px; background: Theme.dialog.with-alpha(0.97);
+        border-width: 1px; border-color: Theme.line;
         TouchArea { scroll-event(e) => { return accept; } }
         Text {
             x: 20px; y: 18px; height: 28px; vertical-alignment: center;
-            text: "Заметки"; color: white; font-size: 20px; font-weight: 650;
+            text: @tr("Notes"); color: Theme.fg; font-size: 20px; font-weight: 650;
         }
         PlayerButton {
             x: parent.width - self.width - 10px; y: 12px;
-            icon: @image-url("icons/clear.svg"); name: "Закрыть (Esc)"; show-tip: false;
+            custom: true; Image { width: 22px; height: 22px; colorize: Theme.fg; source: @image-url("icons/clear.svg"); }
+            name: @tr("Close (Esc)"); show-tip: false;
             activate => { root.close-panel(); }
         }
-        Rectangle { y: 63px; height: 1px; background: #ffffff1e; }
+        Rectangle { y: 63px; height: 1px; background: Theme.hover; }
         if root.entries.length == 0: Text {
             x: 18px; width: parent.width - 36px; y: list.y; height: list.height;
             horizontal-alignment: center; vertical-alignment: center;
-            text: root.busy ? "Загрузка…" : "Здесь появятся ваши заметки";
+            text: root.busy ? @tr("Loading…") : @tr("Your notes will appear here");
             color: Theme.muted; font-size: 14px;
         }
         list := ListView {
@@ -71,26 +72,26 @@ export component NotesPanel inherits Rectangle {
                 width: list.visible-width; height: 58px + body.preferred-height;
                 Rectangle {
                     y: 0px; height: parent.height - 4px; border-radius: 12px;
-                    background: root.edit-key == entry.key ? #ffffff12 : jump.has-hover ? #ffffff0c : transparent;
+                    background: root.edit-key == entry.key ? Theme.hover : jump.has-hover ? Theme.panel : transparent;
                     Rectangle {
                         x: 12px; y: 9px; height: 24px; width: stamp.preferred-width + 16px;
-                        border-radius: 6px; background: #ffffff1e;
-                        stamp := Text { text: entry.time; color: white; font-size: 13px; font-weight: 600; }
+                        border-radius: 6px; background: Theme.hover;
+                        stamp := Text { text: entry.time; color: Theme.fg; font-size: 13px; font-weight: 600; }
                     }
                     body := Text {
                         x: 12px; y: 39px; width: parent.width - 24px; wrap: word-wrap;
                         text: entry.body; color: Theme.fg; font-size: 14px;
                     }
-                    accessible-role: button; accessible-label: "Перейти к " + entry.time + " " + entry.body;
+                    accessible-role: button; accessible-label: @tr("Jump to ") + entry.time + " " + entry.body;
                     accessible-action-default => { root.note(NoteAction.jump, entry.key, ""); }
                     jump := TouchArea {
                         enabled: !root.busy; mouse-cursor: pointer;
                         clicked => { root.note(NoteAction.jump,entry.key,""); }
                     }
                     PlayerButton {
-                        x: parent.width - 82px; y: 2px; name: "Изменить"; show-tip: false;
+                        x: parent.width - 82px; y: 2px; name: @tr("Edit"); show-tip: false;
                         usable: !root.busy; custom: true;
-                        Image { width: 18px; height: 18px; source: @image-url("icons/edit.svg"); }
+                        Image { colorize: Theme.fg; width: 18px; height: 18px; source: @image-url("icons/edit.svg"); }
                         activate => {
                             root.edit-key = entry.key;
                             root.edit-time = entry.time;
@@ -99,9 +100,9 @@ export component NotesPanel inherits Rectangle {
                         }
                     }
                     PlayerButton {
-                        x: parent.width - 42px; y: 2px; name: "Удалить"; show-tip: false;
+                        x: parent.width - 42px; y: 2px; name: @tr("Delete"); show-tip: false;
                         usable: !root.busy; custom: true;
-                        Image { width: 18px; height: 18px; source: @image-url("icons/remove-note.svg"); }
+                        Image { colorize: Theme.fg; width: 18px; height: 18px; source: @image-url("icons/remove-note.svg"); }
                         activate => { root.delete-key = entry.key; }
                     }
                 }
@@ -116,13 +117,13 @@ export component NotesPanel inherits Rectangle {
             height: root.error == "" ? 166px : 202px; y: parent.height - self.height;
             Text {
                 x: 2px; y: 0px; font-size: 13px; font-weight: 550; color: Theme.muted;
-                text: root.edit-key == "" ? "Новая заметка  ·  " + root.current-time : "Изменить  ·  " + root.edit-time;
+                text: root.edit-key == "" ? @tr("New note  ·  ") + root.current-time : @tr("Edit  ·  ") + root.edit-time;
             }
             Rectangle {
-                y: 25px; height: 74px; border-radius: 12px; background: #ffffff0f;
-                border-width: 1px; border-color: editor.has-focus ? #ffffff60 : #ffffff24;
+                y: 25px; height: 74px; border-radius: 12px; background: Theme.panel;
+                border-width: 1px; border-color: editor.has-focus ? Theme.faint : Theme.line;
                 if editor.text == "": Text {
-                    x: 12px; y: 10px; color: Theme.faint; font-size: 14px; text: "Напишите заметку…";
+                    x: 12px; y: 10px; color: Theme.faint; font-size: 14px; text: @tr("Write a note…");
                 }
                 input-scroll := ScrollView {
                     x: 12px; y: 10px; width: parent.width - 24px; height: parent.height - 20px;
@@ -130,8 +131,8 @@ export component NotesPanel inherits Rectangle {
                     content-height: max(self.visible-height, editor.preferred-height);
                     horizontal-scrollbar-policy: always-off; vertical-scrollbar-policy: always-off;
                     editor := TextInput {
-                        single-line: false; wrap: word-wrap; color: white; font-size: 14px;
-                        accessible-label: "Текст заметки";
+                        single-line: false; wrap: word-wrap; color: Theme.fg; font-size: 14px;
+                        accessible-label: @tr("Note text");
                         selection-background-color: Theme.focus;
                         read-only: root.busy || root.delete-key != "";
                         cursor-position-changed(pos) => {
@@ -151,15 +152,15 @@ export component NotesPanel inherits Rectangle {
             }
             if root.error != "": Text {
                 y: 100px; height: 36px; width: parent.width; vertical-alignment: center;
-                wrap: word-wrap; text: root.error; color: #ff8c9f; font-size: 13px;
+                wrap: word-wrap; text: root.error; color: Theme.danger; font-size: 13px;
             }
             if root.edit-key != "": Action {
-                x: parent.width - 232px; y: parent.height - 56px; width: 104px; label: "Отмена";
+                x: parent.width - 232px; y: parent.height - 56px; width: 104px; label: @tr("Cancel");
                 has-icon: false; usable: !root.busy; activated => { root.reset-editor(); }
             }
             Action {
                 x: parent.width - self.width; y: parent.height - 56px; width: 120px;
-                label: root.edit-key == "" ? "Добавить" : "Сохранить";
+                label: root.edit-key == "" ? @tr("Add") : @tr("Save");
                 has-icon: false; primary: true; usable: !root.busy && editor.text != "";
                 activated => { root.save(); }
             }
@@ -170,12 +171,12 @@ export component NotesPanel inherits Rectangle {
             Rectangle {
                 width: parent.width - 40px; height: 132px; border-radius: 18px; background: Theme.panel;
                 TouchArea {}
-                Text { x: 20px; y: 22px; text: "Удалить заметку?"; color: white; font-weight: 600; font-size: 17px; }
-                Action { x: 20px; y: 70px; width: 122px; label: "Отмена"; has-icon: false;
+                Text { x: 20px; y: 22px; text: @tr("Delete note?"); color: Theme.fg; font-weight: 600; font-size: 17px; }
+                Action { x: 20px; y: 70px; width: 122px; label: @tr("Cancel"); has-icon: false;
                     activated => { root.delete-key = ""; }
                 }
                 Action { x: parent.width - 142px; y: 70px; width: 122px; primary: true;
-                    label: "Удалить"; has-icon: false; usable: !root.busy;
+                    label: @tr("Delete"); has-icon: false; usable: !root.busy;
                     activated => { root.note(NoteAction.remove,root.delete-key,""); root.delete-key = ""; }
                 }
             }

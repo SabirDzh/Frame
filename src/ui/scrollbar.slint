@@ -16,7 +16,7 @@ export component Scrollbar inherits Rectangle {
 
     Rectangle {
         width: 8px; border-radius: 4px;
-        background: root.engaged ? #ffffff0f : transparent;
+        background: root.engaged ? Theme.fg.with-alpha(0.06) : transparent;
         animate background { duration: Theme.quick; }
     }
     thumb := Rectangle {
@@ -24,7 +24,7 @@ export component Scrollbar inherits Rectangle {
         height: min(root.height, max(32px, root.height * (root.viewport / max(1px, root.extent))));
         y: root.travel * clamp(-root.offset / max(root.limit, 1px), 0, 1);
         border-radius: self.width / 2;
-        background: hit.pressed ? Theme.fg : hit.has-hover ? #bdbdbd : Theme.scroll-thumb;
+        background: hit.pressed ? Theme.fg : hit.has-hover ? Theme.muted : Theme.scroll-thumb;
         animate width, background { duration: Theme.quick; easing: ease-out; }
     }
     hit := TouchArea {

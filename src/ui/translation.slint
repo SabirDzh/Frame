@@ -75,15 +75,15 @@ export component TranslationPanel inherits Rectangle {
         background: Theme.panel; border-color: Theme.line; border-width: 1px;
         TouchArea {}
         Text {
-            x: 24px; y: 22px; text: "Перевод субтитров";
+            x: 24px; y: 22px; text: @tr("Subtitle translation");
             font-size: 21px; font-weight: 650; color: Theme.fg;
         }
         Text {
             x: 24px; y: 56px; width: parent.width - 44px;
-            text: "Яндекс получит только текст выбранной дорожки. Перевод может быть платным. Ключ не сохраняется.";
+            text: @tr("Only the selected subtitle text is sent to Yandex. Charges may apply. The key is never saved.");
             font-size: 14px; wrap: word-wrap; color: Theme.muted;
         }
-        Text { x: 24px; y: 111px; text: "Исходная дорожка"; font-size: 13px; color: Theme.muted; }
+        Text { x: 24px; y: 111px; text: @tr("Source track"); font-size: 13px; color: Theme.muted; }
         Rectangle {
             x: 24px; y: 134px; width: parent.width - 48px; height: 40px;
             private property <bool> changeable: root.sources.length > 1 && !root.busy;
@@ -91,20 +91,20 @@ export component TranslationPanel inherits Rectangle {
             border-radius: 10px;
             Text {
                 x: 13px; width: parent.width - 65px; font-size: 14px; overflow: elide;
-                text: root.selected < root.sources.length ? root.sources[root.selected] : root.busy ? "Поиск…" : "Нет дорожек";
+                text: root.selected < root.sources.length ? root.sources[root.selected] : root.busy ? @tr("Searching…") : @tr("No tracks");
                 color: Theme.fg;
             }
             if self.changeable: Image {
-                x: parent.width - 34px; source: @image-url("icons/chevron.svg"); width: 18px; height: 18px;
+                x: parent.width - 34px; colorize: Theme.fg; source: @image-url("icons/chevron.svg"); width: 18px; height: 18px;
             }
             hit := TouchArea {
                 enabled: parent.changeable; mouse-cursor: pointer;
                 clicked => { root.selected = mod(root.selected + 1,root.sources.length); }
             }
         }
-        Text { x: 24px; y: 190px; text: "Язык перевода · выберите или введите код"; font-size: 13px; color: Theme.muted; }
+        Text { x: 24px; y: 190px; text: @tr("Target language · choose or enter a code"); font-size: 13px; color: Theme.muted; }
         language := Field {
-            x: 24px; y: 212px; width: 92px; value: "ru"; hint: "Код";
+            x: 24px; y: 212px; width: 92px; value: "ru"; hint: @tr("Code");
             cancel => { root.cancel(); }
         }
         for code[i] in ["ru","en","de","fr","es","zh"]: Rectangle {
@@ -116,7 +116,7 @@ export component TranslationPanel inherits Rectangle {
         }
         api := Field {
             x: 24px; y: 268px; width: parent.width - 48px; secret: true;
-            hint: "API-ключ сервисного аккаунта Яндекса";
+            hint: @tr("Yandex service account API key");
             cancel => { root.cancel(); }
         }
         Text {
@@ -124,12 +124,12 @@ export component TranslationPanel inherits Rectangle {
             vertical-alignment: center; color: Theme.muted; text: root.status; font-size: 13px; wrap: word-wrap;
         }
         Action {
-            x: 216px; y: 350px; width: 118px; has-icon: false; label: "Отмена";
+            x: 216px; y: 350px; width: 118px; has-icon: false; label: @tr("Cancel");
             activated => { root.cancel(); }
         }
         Action {
             x: 344px; y: 350px; width: 144px; primary: true; has-icon: false;
-            label: "Перевести"; usable: root.valid;
+            label: @tr("Translate"); usable: root.valid;
             activated => { root.start(); }
         }
     }

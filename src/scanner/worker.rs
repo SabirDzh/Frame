@@ -53,6 +53,7 @@ struct Control {
     state: IndexerState,
     stop: bool,
     scan_requested: bool,
+    walking: bool,
     persist_pause: bool,
     preferred: VecDeque<i64>,
 }
@@ -172,6 +173,7 @@ impl IndexerController {
                 },
                 stop: false,
                 scan_requested: true,
+                walking: false,
                 persist_pause: false,
                 preferred: VecDeque::new(),
             }),
@@ -274,6 +276,15 @@ impl IndexerController {
         }
         paused
     }
+    /// Called only after the worker acknowledged its pause. Discard a
+    /// partial walk that may contain old paths. An idle catalog needs no walk.
+    pub fn files_changed(&self) {
+        self.update(|c| {
+            c.scan_requested |= c.walking;
+            c.state.generated = 0;
+            c.state.failed = 0;
+        });
+    }
     pub fn request_scan(&self) {
         self.update(|c| {
             c.scan_requested = true;
@@ -345,6 +356,7 @@ fn run(shared: &Shared, db: &Db, paths: &AppPaths, tools: &MediaTools) -> io::Re
         };
         let mut reported = 0;
         let mut last_update = Instant::now();
+        shared.lock().walking = true;
         let scan_result = scan(&root, db, Some(paths.storage_root()), |matched| {
             // Reuse the walk's checkpoints. Don't query SQLite per frame or
             // flood Slint with events on a fast cached volume.
@@ -358,8 +370,16 @@ fn run(shared: &Shared, db: &Db, paths: &AppPaths, tools: &MediaTools) -> io::Re
                 reported = matched;
                 last_update = Instant::now();
             }
-            shared.ready(db, Some(Phase::Scanning))
+            shared.ready(db, Some(Phase::Scanning))?;
+            if shared.lock().scan_requested {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            Ok(())
         });
+        shared.lock().walking = false;
+        if shared.lock().scan_requested {
+            continue;
+        }
         if !connected(&root, &saved) {
             shared.lock().state.phase = Phase::Disconnected;
             continue;

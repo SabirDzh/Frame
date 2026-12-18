@@ -1,15 +1,24 @@
+import { Palette } from "std-widgets.slint";
+
 export global Theme {
-    out property <color> bg: #101010;
-    out property <color> panel: #202020;
-    out property <color> hover: #313131;
-    out property <color> pressed: #393939;
-    out property <color> line: #343434;
-    out property <color> fg: #fafafa;
-    out property <color> muted: #b2b2b2;
-    out property <color> faint: #828282;
-    out property <color> scroll-thumb: #858585;
+    in-out property <int> mode;
+    in-out property <bool> show-paths: true;
+    out property <bool> light: mode == 2 || (mode == 0 && Palette.color-scheme == ColorScheme.light);
+    out property <color> bg: light ? #fafafa : #101010;
+    out property <color> panel: light ? #ededee : #242424;
+    out property <color> dialog: light ? white : #1b1b1b;
+    out property <color> hover: light ? #e1e1e3 : #313131;
+    out property <color> pressed: light ? #d5d5d8 : #393939;
+    out property <color> line: light ? #dcdce0 : #343434;
+    out property <color> fg: light ? #161619 : #fafafa;
+    out property <color> muted: light ? #57575d : #b2b2b2;
+    out property <color> faint: light ? #696970 : #888888;
+    out property <color> scroll-thumb: light ? #97979d : #858585;
+    out property <color> switch-off: light ? #99999f : #606065;
     out property <color> accent: #ff0033;
-    out property <color> popup: #080808ef;
+    out property <color> danger: light ? #c1082e : #ff839a;
+    out property <color> popup: light ? #fffffffa : #080808ef;
+    out property <color> shadow: light ? #00000028 : #00000065;
     out property <color> overlay: #000000a8;
     out property <color> focus: accent.with-alpha(0.52);
     out property <duration> quick: 110ms;
@@ -19,13 +28,14 @@ export component Action inherits Rectangle {
     in property <string> label;
     in property <image> icon;
     in property <bool> primary;
+    in property <bool> destructive;
     in property <bool> usable: true;
     in property <bool> has-icon: true;
     callback activated();
     height: 40px;
     border-radius: self.height / 2;
-    background: primary ? (hit.pressed ? #cfcfcf : hit.has-hover ? #e4e4e4 : Theme.fg)
-                        : (hit.pressed ? Theme.pressed : hit.has-hover ? Theme.hover : #ffffff15);
+    background: destructive ? (hit.has-hover ? #a70926 : #cb0c2e) : primary ? (hit.pressed ? Theme.fg.with-alpha(0.7) : hit.has-hover ? Theme.fg.with-alpha(0.9) : Theme.fg)
+                        : (hit.pressed ? Theme.pressed : hit.has-hover ? Theme.hover : Theme.panel);
     animate background { duration: Theme.quick; }
     opacity: usable ? 1 : 0.45;
     accessible-role: button;
@@ -40,7 +50,7 @@ export component Action inherits Rectangle {
         Text {
             text: root.label; vertical-alignment: center;
             font-size: 14px; font-weight: 600;
-            color: root.primary ? Theme.bg : Theme.fg;
+            color: root.destructive ? white : root.primary ? Theme.bg : Theme.fg;
         }
     }
     hit := TouchArea {
@@ -56,7 +66,7 @@ export component IconAction inherits Rectangle {
     in property <bool> badge;
     callback activated();
     width: 42px; height: 42px; border-radius: self.height / 2;
-    background: primary ? (hit.pressed ? #cecece : hit.has-hover ? #e4e4e4 : Theme.fg)
+    background: primary ? (hit.pressed ? Theme.fg.with-alpha(0.7) : hit.has-hover ? Theme.fg.with-alpha(0.9) : Theme.fg)
                         : hit.pressed ? Theme.pressed : hit.has-hover ? Theme.hover : Theme.panel;
     animate background { duration: Theme.quick; }
     accessible-role: button; accessible-label: label;
@@ -83,7 +93,7 @@ export component Sections inherits Rectangle {
         background: Theme.fg;
         animate x { duration: 150ms; easing: ease-out; }
     }
-    for label[i] in ["Лента", "Папки", "Недавние"]: Rectangle {
+    for label[i] in [@tr("Feed"), @tr("Folders"), @tr("Recent")]: Rectangle {
         x: 4px + i * root.segment-width; width: root.segment-width;
         height: parent.height - 8px; border-radius: self.height / 2;
         private property <bool> chosen: root.selected == i;

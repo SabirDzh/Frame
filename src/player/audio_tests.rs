@@ -1,6 +1,5 @@
-#[path = "../../tests/common/mod.rs"]
-mod common;
 use super::{State, VlcPlayer, ffi::Opaque};
+use crate::common;
 use std::{
     ffi::c_void,
     sync::Mutex,

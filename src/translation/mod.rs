@@ -3,6 +3,7 @@
 mod yandex;
 
 use crate::{AppWindow, Request};
+use local_video_library::locale::tr;
 use local_video_library::{
     db::SavedLibraryRoot,
     player::{State, Track as PlayerTrack, VlcPlayer},
@@ -87,19 +88,33 @@ fn read_tracks(
 ) -> Result<Vec<Track>> {
     // Do not overlap probes even when a dialog is closed and reopened quickly.
     static READER: Mutex<()> = Mutex::new(());
-    let _guard = READER.lock().map_err(|_| "Не удалось прочитать дорожки.")?;
+    let _guard = READER
+        .lock()
+        .map_err(|_| tr("Не удалось прочитать дорожки.", "Couldn’t read tracks."))?;
     let cancelled = || token.load(Ordering::Acquire);
     if cancelled() {
-        return Err("Чтение отменено.");
+        return Err(tr("Чтение отменено.", "Reading cancelled."));
     }
     let Some(VolumeStatus::Available(path)) = root.as_ref().map(volume::resolve_root_path) else {
-        return Err("Диск недоступен.");
+        return Err(tr("Диск недоступен.", "Drive unavailable."));
     };
-    let tools = MediaTools::installed().map_err(|_| "Не найден FFprobe в составе Frame.")?;
-    let tracks = subtitles::read(&tools, &path, relative, &cancelled)
-        .map_err(|_| "Не удалось прочитать текстовые дорожки.")?;
+    let tools = MediaTools::installed().map_err(|_| {
+        tr(
+            "Не найден FFprobe в составе Frame.",
+            "FFprobe is missing from Frame.",
+        )
+    })?;
+    let tracks = subtitles::read(&tools, &path, relative, &cancelled).map_err(|_| {
+        tr(
+            "Не удалось прочитать текстовые дорожки.",
+            "Couldn’t read text tracks.",
+        )
+    })?;
     if tracks.is_empty() {
-        return Err("Нет текстовых дорожек. Подойдёт и одноимённый SRT или VTT.");
+        return Err(tr(
+            "Нет текстовых дорожек. Подойдёт и одноимённый SRT или VTT.",
+            "No text tracks. You can also use an SRT or VTT file with the same name.",
+        ));
     }
     Ok(tracks)
 }
@@ -144,7 +159,11 @@ impl Session {
                 let token = Token::default();
                 self.job = Some(token.clone());
                 let (root, relative) = (root.cloned(), relative.to_owned());
-                status(ui, "Ищем текстовые дорожки…", true);
+                status(
+                    ui,
+                    tr("Ищем текстовые дорожки…", "Finding text tracks…"),
+                    true,
+                );
                 if std::thread::Builder::new()
                     .spawn(move || {
                         let result = read_tracks(root, &relative, &token);
@@ -152,7 +171,11 @@ impl Session {
                     })
                     .is_err()
                 {
-                    status(ui, "Не удалось запустить чтение.", false);
+                    status(
+                        ui,
+                        tr("Не удалось запустить чтение.", "Couldn’t start reading."),
+                        false,
+                    );
                 }
             }
             Event::Sources(token, result) if self.current(&token) => match result {
@@ -164,7 +187,13 @@ impl Session {
                         .iter()
                         .map(|t| {
                             let example = t.cues.first().map_or("", |cue| cue.text.as_str());
-                            format!("{} · {} репл.  —  {:.60}", t.label, t.cues.len(), example)
+                            format!(
+                                "{} · {} {}  —  {:.60}",
+                                t.label,
+                                t.cues.len(),
+                                tr("репл.", "cues"),
+                                example
+                            )
                         })
                         .collect::<Vec<_>>();
                     let _ = ui.upgrade_in_event_loop(move |w| {
@@ -188,7 +217,7 @@ impl Session {
                 };
                 let cues = source.cues.clone();
                 self.sending = true;
-                status(ui, "Начинаем перевод…", true);
+                status(ui, tr("Начинаем перевод…", "Starting translation…"), true);
                 if std::thread::Builder::new()
                     .spawn(move || {
                         let result = yandex::translate(cues, &language, &key, |done, total| {
@@ -202,7 +231,11 @@ impl Session {
                                     .is_ok()
                         })
                         .map(|cues| Track {
-                            label: format!("Яндекс · {}", language.to_ascii_uppercase()),
+                            label: format!(
+                                "{} · {}",
+                                tr("Яндекс", "Yandex"),
+                                language.to_ascii_uppercase()
+                            ),
                             cues,
                         });
                         let _ = tx.send(Request::Translation(Event::Done(token, result)));
@@ -210,11 +243,26 @@ impl Session {
                     .is_err()
                 {
                     self.sending = false;
-                    status(ui, "Не удалось запустить перевод.", false);
+                    status(
+                        ui,
+                        tr(
+                            "Не удалось запустить перевод.",
+                            "Couldn’t start translation.",
+                        ),
+                        false,
+                    );
                 }
             }
             Event::Progress(token, done, total) if self.current(&token) => {
-                status(ui, format!("Переводим субтитры · {done} из {total}"), true);
+                status(
+                    ui,
+                    format!(
+                        "{} · {done} {} {total}",
+                        tr("Переводим субтитры", "Translating subtitles"),
+                        tr("из", "of")
+                    ),
+                    true,
+                );
             }
             Event::Done(token, result) if self.current(&token) => {
                 self.sending = false;

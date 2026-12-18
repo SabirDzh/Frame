@@ -71,14 +71,14 @@ component SpeedMenu inherits Rectangle {
     private property <[string]> names: Speeds.labels;
     width: 306px; height: 110px; background: #292831; border-radius: 16px;
     TouchArea {}
-    Text { x: 13px; y: 11px; height: 21px; text: "Скорость воспроизведения"; font-size: 15px; font-weight: 650; color: white; }
+    Text { x: 13px; y: 11px; height: 21px; text: @tr("Playback speed"); font-size: 15px; font-weight: 650; color: white; }
     Text { x: parent.width - 66px; width: 53px; y: 11px; height: 21px;
         text: root.names[root.rate]; font-size: 15px; font-weight: 650;
         color: #bca3ff; horizontal-alignment: right;
     }
     Rail {
         x: 11px; y: 40px; width: parent.width - 22px; ink: #bda2ff;
-        fraction: root.rate / Speeds.last; label: "Скорость воспроизведения";
+        fraction: root.rate / Speeds.last; label: @tr("Playback speed");
         update(f) => { root.choose(round(f * Speeds.last)); }
     }
     for value[i] in [0,3,4,7,11]: Rectangle {
@@ -162,7 +162,7 @@ export component MiniWindow inherits Window {
             source: root.frame; width: parent.width; height: parent.height; image-fit: contain;
         }
         if root.frame.width == 0: Text {
-            text: root.error == "" ? "Открываем видео…" : root.error; width: parent.width - 56px;
+            text: root.error == "" ? @tr("Opening video…") : root.error; width: parent.width - 56px;
             font-size: 14px; color: white; wrap: word-wrap; horizontal-alignment: center;
         }
         if root.caption != "" && !root.info.ended: Caption {
@@ -184,13 +184,13 @@ export component MiniWindow inherits Window {
             top := TouchArea {
                 y: 0px; height: 56px;
                 Tool {
-                    x: 14px; corner: true; icon: @image-url("icons/clear.svg"); label: "Закрыть видео";
+                    x: 14px; corner: true; icon: @image-url("icons/clear.svg"); label: @tr("Close video");
                     activate => { root.run(PlayerAction.back,0); }
                 }
                 WindowMoveArea { x: 50px; width: parent.width - 100px; }
                 Tool {
                     x: parent.width - self.width - 14px; corner: true;
-                    icon: @image-url("icons/restore.svg"); label: "Вернуть в Frame (I)";
+                    icon: @image-url("icons/restore.svg"); label: @tr("Return to Frame (I)");
                     activate => { root.run(PlayerAction.pip,0); }
                 }
             }
@@ -202,7 +202,7 @@ export component MiniWindow inherits Window {
                 }
                 seek := Rail {
                     x: 16px; width: parent.width - 32px; y: 7px;
-                    fraction: root.info.fraction; scrub: true; label: "Перемотка";
+                    fraction: root.info.fraction; scrub: true; label: @tr("Seek");
                     update(f) => { root.run(PlayerAction.seek,f); }
                 }
                 Rectangle {
@@ -216,42 +216,42 @@ export component MiniWindow inherits Window {
                         width: 116px;
                         x: (parent.width - self.width) / 2 - (root.width < 480px ? 20px : 0px);
                         Tool {
-                            x: 0px; skip: -1; icon: @image-url("icons/rewind5.svg"); label: "Назад на 5 секунд";
+                            x: 0px; skip: -1; icon: @image-url("icons/rewind5.svg"); label: @tr("Back 5 seconds");
                             activate => { root.run(PlayerAction.skip,-5); }
                         }
                         Tool {
                             x: 39px;
                             icon: root.info.ended ? @image-url("icons/replay.svg") : root.info.paused ? @image-url("icons/resume.svg") : @image-url("icons/hold.svg");
-                            label: root.info.ended ? "Повторить" : root.info.paused ? "Продолжить" : "Пауза";
+                            label: root.info.ended ? @tr("Replay") : root.info.paused ? @tr("Resume") : @tr("Pause");
                             activate => { root.run(PlayerAction.toggle,0); }
                         }
                         Tool {
-                            x: 78px; skip: 1; icon: @image-url("icons/forward5.svg"); label: "Вперёд на 5 секунд";
+                            x: 78px; skip: 1; icon: @image-url("icons/forward5.svg"); label: @tr("Forward 5 seconds");
                             activate => { root.run(PlayerAction.skip,5); }
                         }
                     }
                     Tool {
-                        x: parent.width - (root.wide ? 242px : 166px); label: "Звук (M)";
+                        x: parent.width - (root.wide ? 242px : 166px); label: @tr("Audio (M)");
                         icon: root.info.volume == 0 ? @image-url("icons/muted.svg") : root.info.volume < 50 ? @image-url("icons/volume-low.svg") : @image-url("icons/volume.svg");
                         activate => { root.mute(); }
                     }
                     if root.wide: Rail {
-                        x: parent.width - 204px; width: 76px; label: "Громкость";
+                        x: parent.width - 204px; width: 76px; label: @tr("Volume");
                         live: true; fraction: root.info.volume / 100;
                         update(f) => { root.run(PlayerAction.volume,round(f*100)); }
                     }
                     Tool {
                         x: parent.width - 128px; selected: root.popup || root.info.rate != Speeds.normal;
-                        label: "Скорость воспроизведения"; icon: @image-url("icons/speed.svg");
+                        label: @tr("Playback speed"); icon: @image-url("icons/speed.svg");
                         activate => { root.popup = !root.popup; root.wake(); }
                     }
                     Tool {
-                        x: parent.width - 90px; label: "Субтитры (C)"; usable: root.sub-count > 1;
+                        x: parent.width - 90px; label: @tr("Subtitles (C)"); usable: root.sub-count > 1;
                         selected: root.info.subtitle > 0; icon: @image-url("icons/captions.svg");
                         activate => { root.subtitles(); }
                     }
                     Tool {
-                        x: parent.width - 52px; label: "Полный экран (F)"; icon: @image-url("icons/expand.svg");
+                        x: parent.width - 52px; label: @tr("Full screen (F)"); icon: @image-url("icons/expand.svg");
                         activate => { root.run(PlayerAction.fullscreen,0); }
                     }
                 }

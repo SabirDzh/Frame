@@ -1,6 +1,7 @@
 //! Seek data for one video. The two sets of samples share a fixed memory budget.
 mod sampling;
 use crate::Cue;
+use local_video_library::locale::tr;
 use local_video_library::player::{Chapter, Frame};
 pub use sampling::Sampler;
 use slint::{Image, Rgb8Pixel, SharedPixelBuffer};
@@ -31,7 +32,7 @@ pub fn normalize(mut chapters: Vec<Chapter>, length: i64) -> Vec<Chapter> {
             0,
             Chapter {
                 start_ms: 0,
-                title: "Начало".into(),
+                title: tr("Начало", "Start").into(),
             },
         );
     }
@@ -44,7 +45,7 @@ pub fn cues(chapters: Vec<Chapter>, length: i64) -> Vec<Cue> {
         .enumerate()
         .map(|(i, chapter)| Cue {
             label: if chapter.title.trim().is_empty() {
-                format!("Глава {}", i + 1)
+                format!("{} {}", tr("Глава", "Chapter"), i + 1)
             } else {
                 chapter.title
             }

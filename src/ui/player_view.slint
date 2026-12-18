@@ -92,7 +92,7 @@ export component PlayerView inherits Rectangle {
     private property <bool> pulse;
     private property <bool> pause-mark;
     private property <bool> has-chapter: info.chapter >= 0 && info.chapter < chapters.length;
-    background: Theme.bg;
+    background: #101010;
     private property <string> message;
     public function notice(text: string) {
         root.message = text;
@@ -227,7 +227,7 @@ export component PlayerView inherits Rectangle {
         if !root.ready: Text {
             width: parent.width - 60px; wrap: word-wrap;
             horizontal-alignment: center; vertical-alignment: center;
-            text: root.error == "" ? "Открываем видео…" : root.error;
+            text: root.error == "" ? @tr("Opening video…") : root.error;
             font-size: 17px; color: white;
         }
         if root.caption != "" && !root.info.ended && root.reveal < 0.15: Caption {
@@ -282,7 +282,7 @@ export component PlayerView inherits Rectangle {
             }
             back := PlayerButton {
                 x: 12px; y: max(12px, root.title-inset + 6px); standalone: true;
-                icon: @image-url("icons/back.svg"); name: "В библиотеку (Backspace)";
+                icon: @image-url("icons/back.svg"); name: @tr("Back to library (Backspace)");
                 tip-below: true; align-left: true;
                 activate => { root.do(PlayerAction.back,0); }
             }
@@ -290,7 +290,7 @@ export component PlayerView inherits Rectangle {
                 x: parent.width - 57px; y: parent.height * 0.66 - self.height / 2;
                 visible: root.ready && root.page == Page.closed; usable: root.ready; standalone: true;
                 border-radius: 6px; border-width: 1px; border-color: #ffffff22;
-                icon: @image-url("icons/pip.svg"); name: "Картинка в картинке (I)";
+                icon: @image-url("icons/pip.svg"); name: @tr("Picture in picture (I)");
                 align-right: true; activate => { root.do(PlayerAction.pip,0); }
             }
             Rectangle {
@@ -306,13 +306,13 @@ export component PlayerView inherits Rectangle {
                 pointer-event(e) => { if e.kind == PointerEventKind.move { root.wake(); } }
                 Rectangle { border-radius: 20px; background: #00000064; }
                 PlayerButton {
-                    x: 8px; align-right: true; icon: @image-url("icons/notes.svg"); name: "Заметки";
+                    x: 8px; align-right: true; icon: @image-url("icons/notes.svg"); name: @tr("Notes");
                     activate => {
                         delay.stop(); root.page = Page.notes; root.note(NoteAction.open,"","");
                     }
                 }
                 PlayerButton {
-                    x: 56px; align-right: true; icon: @image-url("icons/share.svg"); name: "Поделиться"; on-press: true;
+                    x: 56px; align-right: true; icon: @image-url("icons/share.svg"); name: @tr("Share"); on-press: true;
                     activate => { delay.stop(); root.wake(); root.share(); }
                 }
             }
@@ -322,7 +322,7 @@ export component PlayerView inherits Rectangle {
                 play := PlayerButton {
                     x: 12px; y: 2px; standalone: true; usable: root.ready;
                     icon: root.info.ended ? @image-url("icons/replay.svg") : root.info.paused ? @image-url("icons/resume.svg") : @image-url("icons/hold.svg");
-                    name: root.info.ended ? "Повторить (Пробел)" : root.info.paused ? "Продолжить (Пробел)" : "Пауза (Пробел)";
+                    name: root.info.ended ? @tr("Replay (Space)") : root.info.paused ? @tr("Play (Space)") : @tr("Pause (Space)");
                     align-left: true;
                     activate => { root.do(PlayerAction.toggle,0); }
                 }
@@ -353,7 +353,7 @@ export component PlayerView inherits Rectangle {
                     }
                     link-title := Text {
                         x: 16px; width: max(0px,parent.width - 45px); overflow: elide;
-                        text: root.has-chapter ? root.chapters[root.info.chapter].label : "Далее";
+                        text: root.has-chapter ? root.chapters[root.info.chapter].label : @tr("Next");
                         font-size: 13px; font-weight: 550; color: white;
                     }
                     Image {
@@ -369,7 +369,7 @@ export component PlayerView inherits Rectangle {
                     background: #00000064; border-radius: 20px;
                     PlayerButton {
                         x: 8px; custom: true; align-right: true;
-                        name: root.autoplay ? "Автовоспроизведение включено" : "Автовоспроизведение отключено";
+                        name: root.autoplay ? @tr("Autoplay on") : @tr("Autoplay off");
                         activate => {
                             root.autoplay = !root.autoplay;
                             root.do(PlayerAction.autoplay,root.autoplay ? 1 : 0);
@@ -390,13 +390,13 @@ export component PlayerView inherits Rectangle {
                         }
                     }
                     PlayerButton {
-                        x: 56px; name: self.usable ? "Субтитры (C)" : "Нет субтитров";
+                        x: 56px; name: self.usable ? @tr("Subtitles (C)") : @tr("No subtitles");
                         usable: root.subtitle-tracks.length > 1; align-right: true;
                         icon: @image-url("icons/subtitle.svg"); active: root.info.subtitle > 0;
                         activate => { root.captions(); }
                     }
                     PlayerButton {
-                        x: 104px; name: "Настройки"; align-right: true;
+                        x: 104px; name: @tr("Settings"); align-right: true;
                         icon: @image-url("icons/settings.svg");
                         show-tip: root.page == Page.closed;
                         activate => { root.page = root.page == Page.closed ? Page.settings : Page.closed; }
@@ -407,14 +407,14 @@ export component PlayerView inherits Rectangle {
                         }
                     }
                     if !root.full: PlayerButton {
-                        x: 152px; name: root.zoomed ? "Показать видео целиком" : "Заполнить окно с обрезкой";
+                        x: 152px; name: root.zoomed ? @tr("Fit video") : @tr("Fill window and crop");
                         align-right: true;
                         icon: root.zoomed ? @image-url("icons/window.svg") : @image-url("icons/theater.svg");
                         activate => { root.zoomed = !root.zoomed; root.wake(); }
                     }
                     PlayerButton {
                         x: buttons.width - 48px; align-right: true;
-                        name: root.full ? "Выйти из полноэкранного режима (F)" : "Полный экран (F)";
+                        name: root.full ? @tr("Exit full screen (F)") : @tr("Full screen (F)");
                         icon: root.full ? @image-url("icons/shrink.svg") : @image-url("icons/expand.svg");
                         activate => { root.do(PlayerAction.fullscreen,0); }
                     }
@@ -449,7 +449,7 @@ export component PlayerView inherits Rectangle {
         opacity: root.toolbar;
         standalone: true;
         icon: root.reveal > 0.62 ? @image-url("icons/drop.svg") : @image-url("icons/raise.svg");
-        name: root.catalog ? "Свернуть (Esc)" : "Далее в папке";
+        name: root.catalog ? @tr("Collapse (Esc)") : @tr("Up next in this folder");
         show-tip: false;
         activate => { root.set-catalog(!root.catalog); }
     }
@@ -494,7 +494,7 @@ export component PlayerView inherits Rectangle {
     if root.message != "": Rectangle {
         y: max(root.title-inset, 60px); height: 40px;
         width: min(parent.width - 32px, message-label.preferred-width + 36px);
-        background: Theme.popup; border-radius: 20px;
+        background: #080808ef; border-radius: 20px;
         message-label := Text { text: root.message; font-size: 14px; color: white; }
     }
 }

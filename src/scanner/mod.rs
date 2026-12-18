@@ -1,4 +1,5 @@
 mod exclusions;
+pub mod files;
 pub mod media_tools;
 pub mod subtitles;
 pub mod worker;
@@ -245,7 +246,23 @@ fn scan(
     if !root.is_dir() || crate::volume::inspect_volume(&root)? != original {
         return Err(io::Error::other("Library volume changed while scanning"));
     }
-    stats.changed = batch.publish().map_err(db_error)?;
+    let created = db.created_folders().map_err(db_error)?;
+    let mut missing = Vec::new();
+    for dir in created {
+        checkpoint(stats.matched)?;
+        if files::directory(&root, &dir, exclude)
+            .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+        {
+            missing.push(dir);
+        }
+    }
+    if !missing.is_empty() && crate::volume::inspect_volume(&root)? == original {
+        for dir in missing {
+            db.forget_folder(&dir).map_err(db_error)?;
+        }
+        stats.changed = true;
+    }
+    stats.changed |= batch.publish().map_err(db_error)?;
     Ok(stats)
 }
 

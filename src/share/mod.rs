@@ -8,6 +8,7 @@ mod native;
 mod native;
 
 use crate::AppWindow;
+use local_video_library::locale::tr;
 use local_video_library::{
     db::SavedLibraryRoot,
     player,
@@ -56,14 +57,26 @@ fn source(root: &SavedLibraryRoot, relative: &str) -> io::Result<PathBuf> {
 
 fn present(w: &AppWindow, file: Option<native::File>, card: Option<(f32, f32)>) {
     let Some(file) = file else {
-        w.invoke_notice("Файл недоступен. Проверьте подключение диска.".into());
+        w.invoke_notice(
+            tr(
+                "Файл недоступен. Проверьте подключение диска.",
+                "File unavailable. Check the drive connection.",
+            )
+            .into(),
+        );
         return;
     };
     let shown = w
         .window()
         .with_winit_window(|native| native::show(native, file, card));
     if shown != Some(true) {
-        w.invoke_notice("Не удалось открыть системное меню «Поделиться»".into());
+        w.invoke_notice(
+            tr(
+                "Не удалось открыть системное меню «Поделиться»",
+                "Couldn’t open the system share menu",
+            )
+            .into(),
+        );
     }
 }
 
@@ -107,7 +120,7 @@ fn request(w: &AppWindow, root: &SavedLibraryRoot, relative: &str, card: Option<
             });
         if result.is_err() {
             w.set_share_busy(false);
-            w.invoke_notice("Не удалось подготовить файл".into());
+            w.invoke_notice(tr("Не удалось подготовить файл", "Couldn’t prepare file").into());
         }
     }
 }

@@ -90,7 +90,7 @@ export component PreciseSeek inherits Rectangle {
             private property <float> origin;
             private property <bool> dragging;
             mouse-cursor: pointer;
-            accessible-role: slider; accessible-label: "Точная перемотка";
+            accessible-role: slider; accessible-label: @tr("Precise seeking");
             accessible-value: round(root.at);
             scroll-event(e) => { root.scroll(e.delta-x,e.delta-y); return accept; }
             pointer-event(e) => {
@@ -146,12 +146,12 @@ export component PreciseSeek inherits Rectangle {
     }
     PlayerButton {
         x: 10px; y: root.line-y - 54px;
-        name: "Смотреть отсюда (Пробел)"; icon: @image-url("icons/resume.svg");
+        name: @tr("Play from here (Space)"); icon: @image-url("icons/resume.svg");
         align-left: true; activate => { root.choose(); }
     }
     PlayerButton {
         x: parent.width - self.width - 10px; y: root.line-y - 54px;
-        name: "Отменить (Esc)"; icon: @image-url("icons/clear.svg");
+        name: @tr("Cancel (Esc)"); icon: @image-url("icons/clear.svg");
         align-right: true; activate => { root.finish(false,0); }
     }
 }

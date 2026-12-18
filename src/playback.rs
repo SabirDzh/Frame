@@ -6,6 +6,7 @@ use super::{
     timeline::{self, Previews, clock},
     translation,
 };
+use local_video_library::locale::tr;
 use local_video_library::{
     db::{Db, SavedLibraryRoot},
     player::{self, NORMAL_RATE, RATES, State, Track, VlcPlayer},
@@ -166,7 +167,13 @@ impl Playback {
                 } else {
                     p.set_audio_effects(self.options.balance, self.options.voice);
                     send(ui, |w| {
-                        w.invoke_notice("Не удалось применить аудиофильтр".into())
+                        w.invoke_notice(
+                            tr(
+                                "Не удалось применить аудиофильтр",
+                                "Couldn’t apply audio filter",
+                            )
+                            .into(),
+                        )
                     });
                 }
             }
@@ -501,7 +508,13 @@ impl Playback {
                 item.last_info = None;
                 item.changed = Instant::now();
                 send(ui, |w| {
-                    w.invoke_notice("Видео приостановлено по таймеру".into())
+                    w.invoke_notice(
+                        tr(
+                            "Видео приостановлено по таймеру",
+                            "Sleep timer paused the video",
+                        )
+                        .into(),
+                    )
                 });
             }
         }
@@ -712,7 +725,11 @@ impl Playback {
             w.on_request_samples(|_, _, _, _| {});
             w.set_chapters(Default::default());
             w.set_player_error(
-                "Не удалось открыть видео. Проверьте файл и подключение диска.".into(),
+                tr(
+                    "Не удалось открыть видео. Проверьте файл и подключение диска.",
+                    "Couldn’t open video. Check the file and drive connection.",
+                )
+                .into(),
             );
             w.set_has_next(false);
             w.set_has_previous(false);

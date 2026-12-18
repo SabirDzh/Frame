@@ -3,9 +3,12 @@ export { TimedNote, NoteAction }
 import { MiniWindow } from "mini_player.slint";
 export { MiniWindow }
 import { IndexStatus, ScanCenter } from "index_status.slint";
-import { Theme, Sections, IconAction } from "common.slint";
+import { FileAction, FileDialog, CardMenu } from "file_actions.slint";
+export { FileAction }
+import { Theme, Sections, IconAction, Action } from "common.slint";
 import { WindowControls } from "window_controls.slint";
-import { UpdatePanel } from "updates.slint";
+import { UpdatePanel, UpdateStatus } from "updates.slint";
+export { UpdateStatus }
 import { PreviewSettingsPanel } from "preview_settings.slint";
 import { PlayerAction, PlayerView, PlaybackOptions, PlaybackInfo, Cue } from "player_view.slint";
 export { PlayerAction, PlaybackOptions, PlaybackInfo, Cue }
@@ -46,9 +49,13 @@ export component AppWindow inherits Window {
     in property <float> progress;
     in property <string> problem;
     in property <bool> loading: true;
+    in-out property <int> language;
+    in-out property <int> theme-mode <=> Theme.mode;
+    in-out property <bool> show-paths <=> Theme.show-paths;
+    callback save-display(int,int,bool);
     in property <string> app-version;
     in property <string> new-version;
-    in property <string> update-status;
+    in property <UpdateStatus> update-status;
     in property <bool> checking-updates;
     out property <bool> updates-open;
     callback check-updates();
@@ -69,7 +76,7 @@ export component AppWindow inherits Window {
     private property <bool> sorting;
     private property <bool> recent-by-name;
     private property <bool> title-order: section == 2 ? recent-by-name : by-name;
-    private property <string> date-label: section == 2 ? "По дате просмотра" : "По дате добавления";
+    private property <string> date-label: section == 2 ? @tr("Date watched") : @tr("Date added");
     private property <length> sort-width: 214px;
     private property <length> header-y: header-offset + 21px;
     private property <length> center-width: min(488px, body-width - 316px);
@@ -94,9 +101,60 @@ export component AppWindow inherits Window {
     callback share-card(string, length, length);
     in property <string> catalog-token;
     private property <string> card-path;
+    private property <string> card-title;
+    private property <string> card-token;
+    out property <FileAction> file-dialog: FileAction.idle;
+    out property <bool> file-busy;
+    private property <bool> managing: file-dialog != FileAction.idle;
+    private property <string> file-target;
+    private property <string> file-error;
+    in property <[string]> destinations;
+    in property <string> destination;
+    in property <bool> selectable-destination;
+    in property <string> destination-parent;
+    callback manage(FileAction, string, string, string);
+    clipboard := TextInput { visible: false; }
+    public function copy-path(value:string) {
+        clipboard.text = value;
+        clipboard.select-all();
+        clipboard.copy();
+        clipboard.text = "";
+    }
+    public function file-result(message:string, failed:bool) {
+        self.file-busy = false;
+        if failed && self.managing { self.file-error = message; return; }
+        if self.file-dialog == FileAction.create && !failed && message != "" && self.search != "" {
+            self.search = "";
+            self.refresh();
+        }
+        self.file-dialog = FileAction.idle;
+        self.file-error = "";
+        if message != "" { self.notice(message); }
+        surface.focus();
+    }
+    public function folders-ready() { self.file-busy = false; self.file-error = ""; }
+    function submit-file(op:FileAction, value:string) {
+        if self.file-busy { return; }
+        self.file-busy = true;
+        self.file-error = "";
+        self.manage(op, self.card-token, self.file-target, value);
+    }
+    function open-action(op:FileAction) {
+        surface.focus();
+        self.file-error = "";
+        self.library-message = "";
+        self.file-target = op == FileAction.create ? self.directory : self.card-path;
+        self.dismiss-card-menu();
+        if op == FileAction.copy-path { self.submit-file(op,""); return; }
+        self.file-dialog = op;
+        if op == FileAction.move-file { self.submit-file(FileAction.browse, ""); }
+    }
+    changed catalog-token => {
+        if self.managing || self.file-busy { self.file-result("",false); }
+    }
     private property <length> card-x;
     private property <length> card-y;
-    private property <bool> allow-card-menu: ready && library-focused && !self.minimized && !watching &&
+    private property <bool> allow-card-menu: ready && !managing && !file-busy && library-focused && !self.minimized && !watching &&
         !choosing && !updates-open && !sorting && !preview-settings-open;
     changed allow-card-menu => { if !allow-card-menu { card-path = ""; } }
     public function dismiss-card-menu() { card-path = ""; }
@@ -237,7 +295,7 @@ export component AppWindow inherits Window {
 
     forward-focus: surface;
     function library-key(event:KeyEvent) -> bool {
-        if self.watching || self.choosing || self.updates-open || self.preview-settings-open || event.repeat { return false; }
+        if self.managing || self.file-busy || self.watching || self.choosing || self.updates-open || self.preview-settings-open || event.repeat { return false; }
         if event.text == Key.F5 || ((event.modifiers.control || event.modifiers.meta) && (event.text == "r" || event.text == "R" || event.text == "к" || event.text == "К")) {
             if self.ready { self.rescan(); }
             return true;
@@ -262,6 +320,10 @@ export component AppWindow inherits Window {
     surface := FocusScope {
         key-pressed(event) => {
             if root.watching { return reject; }
+            if root.managing || root.file-busy {
+                if event.text == Key.Escape && !root.file-busy { root.file-result("",false); }
+                return accept;
+            }
             if root.card-path != "" {
                 if event.text == Key.Escape { root.dismiss-card-menu(); }
                 return accept;
@@ -308,7 +370,7 @@ export component AppWindow inherits Window {
             colorize: input.has-focus ? Theme.fg : Theme.muted;
         }
         if input.text == "": Text {
-            x: 48px; text: "Поиск по названию"; font-size: 15px; color: Theme.muted;
+            x: 48px; text: @tr("Search by title"); font-size: 15px; color: Theme.muted;
         }
         Rectangle {
             x: 48px; width: parent.width - 94px; clip: true;
@@ -326,7 +388,7 @@ export component AppWindow inherits Window {
                 }
                 single-line: true; color: Theme.fg; font-size: 15px;
                 vertical-alignment: center;
-                enabled: root.ready && !root.choosing && !root.watching && !root.updates-open && !root.preview-settings-open;
+                enabled: root.ready && !root.managing && !root.choosing && !root.watching && !root.updates-open && !root.preview-settings-open;
                 selection-background-color: Theme.focus;
                 selection-foreground-color: #ffffff;
                 edited => {
@@ -373,7 +435,7 @@ export component AppWindow inherits Window {
         y: root.status-y + 2px; width: root.sort-width; height: 36px;
         border-radius: 18px; background: sort-hit.has-hover || root.sorting ? Theme.hover : Theme.panel;
         animate background { duration: Theme.quick; }
-        accessible-role: button; accessible-label: "Сортировка, " + order.text;
+        accessible-role: button; accessible-label: @tr("Sort by, ") + order.text;
         accessible-action-default => { surface.focus(); root.sorting = true; }
         Image {
             x: 15px; width: 19px; height: 19px;
@@ -382,7 +444,7 @@ export component AppWindow inherits Window {
         order := Text {
             x: 43px; width: parent.width - 74px; overflow: elide;
             font-size: 14px; font-weight: 500; color: Theme.fg;
-            text: root.title-order ? "По названию" : root.date-label;
+            text: root.title-order ? @tr("Title") : root.date-label;
         }
         Image {
             x: parent.width - 30px; width: 16px; height: 16px;
@@ -390,8 +452,17 @@ export component AppWindow inherits Window {
         }
         sort-hit := TouchArea { mouse-cursor: pointer; clicked => { surface.focus(); root.sorting = true; } }
     }
+    private property <bool> can-create: section == 1 && ready && !warning && !in-player;
+    private property <length> create-width: self.width < 950px ? 42px : 164px;
+    if root.can-create: Action {
+        x: parent.width - root.margin - root.sort-width - self.width - 10px;
+        y: root.status-y + 2px; height: 36px; width: root.create-width;
+        label: self.width > 50px ? @tr("Create folder") : "";
+        accessible-label: @tr("Create folder"); icon: @image-url("icons/add.svg");
+        activated => { root.open-action(FileAction.create); }
+    }
     if root.ready || root.warning: IndexStatus {
-        x: root.margin; width: root.body-width - (root.warning ? 0px : root.sort-width + 16px);
+        x: root.margin; width: root.body-width - (root.warning ? 0px : root.sort-width + 16px) - (root.can-create ? root.create-width + 10px : 0px);
         y: root.status-y; height: 40px;
         source-name: root.source-name;
         total: root.search != "" || root.nested || root.section == 2 ? root.view-count : root.total;
@@ -418,11 +489,13 @@ export component AppWindow inherits Window {
         hover-id: root.hover-id; hover-image: root.hover-image;
         hover-tracks: root.hover-tracks;
         hover-toggle(key, control) => { root.hover-toggle(key, control); }
-        more(path, x, y) => {
+        more(video, x, y) => {
             if root.allow-card-menu {
                 surface.focus();
                 root.card-x = x; root.card-y = y;
-                root.card-path = path;
+                root.library-message = "";
+                root.card-title = video.title; root.card-token = video.file-token;
+                root.card-path = video.relative;
             }
         }
         hover-duration: root.hover-duration; hover-elapsed: root.hover-elapsed;
@@ -471,16 +544,16 @@ export component AppWindow inherits Window {
             Text {
                 y: 98px; height: 32px; font-size: 23px; font-weight: 650;
                 horizontal-alignment: center; color: Theme.fg;
-                text: !root.has-source ? "Выберите папку с видео" : root.offline ? "Диск отключён" :
-                    root.search != "" ? "Ничего не найдено" :
-                    root.section == 2 ? "Нет начатых видео" : "В папке нет видео";
+                text: !root.has-source ? @tr("Choose a video folder") : root.offline ? @tr("Drive disconnected") :
+                    root.search != "" ? @tr("No results") :
+                    root.section == 2 ? @tr("No videos in progress") : @tr("No videos in this folder");
             }
             Text {
                 y: 136px; height: 23px; font-size: 15px; horizontal-alignment: center; color: Theme.muted;
-                text: !root.has-source ? "Поиск охватит выбранную папку и все вложенные папки." :
-                    root.offline ? "Подключите диск и нажмите «Проверить»." :
-                    root.search != "" ? "Попробуйте изменить запрос." :
-                    root.section == 2 ? "Здесь появятся видео, которые вы не досмотрели." : "";
+                text: !root.has-source ? @tr("Frame will scan the selected folder and its subfolders.") :
+                    root.offline ? @tr("Reconnect the drive and click Check.") :
+                    root.search != "" ? @tr("Try a different search.") :
+                    root.section == 2 ? @tr("Videos you haven’t finished will appear here.") : "";
             }
         }
     }
@@ -496,19 +569,13 @@ export component AppWindow inherits Window {
             font-size: 24px; font-weight: 750; letter-spacing: -0.6px;
         }
         if !root.loading: IconAction {
-            x: parent.width - 146px; icon: @image-url("icons/settings.svg");
-            label: "Настройки превью в каталоге";
+            x: parent.width - 94px; icon: @image-url("icons/settings.svg");
+            label: @tr("Settings"); badge: root.new-version != "";
             activated => { surface.focus(); root.preview-settings-open = true; }
-        }
-        if !root.loading: IconAction {
-            x: parent.width - 94px; icon: @image-url("icons/update.svg");
-            label: (root.new-version != "" ? "Есть обновление" : "Проверка обновлений") + ", версия " + root.app-version;
-            badge: root.new-version != "";
-            activated => { surface.focus(); root.updates-open = true; }
         }
         IconAction {
             x: parent.width - self.width; icon: @image-url("icons/add.svg");
-            label: "Выбрать папку"; primary: true;
+            label: @tr("Choose folder"); primary: true;
             activated => { root.open-picker(); }
         }
     }
@@ -518,6 +585,9 @@ export component AppWindow inherits Window {
             x: parent.width - root.margin - self.width; y: root.header-offset + 72px;
             autoplay: root.preview-autoplay; history: root.preview-history;
             failed: root.preview-settings-error;
+            language: root.language; installed: root.app-version; latest: root.new-version;
+            display(lang, mode, paths) => { root.save-display(lang, mode, paths); }
+            updates => { root.show-update-result(); }
             save(autoplay, history) => { root.save-preview-settings(autoplay, history); }
             dismiss => { root.preview-settings-open = false; }
         }
@@ -529,6 +599,7 @@ export component AppWindow inherits Window {
             installed: root.app-version; latest: root.new-version;
             status: root.update-status; checking: root.checking-updates;
             installing: root.installing; progress: root.update-progress;
+            back => { root.updates-open = false; root.preview-settings-open = true; }
             install => { root.install-update(); }
             dismiss => { root.updates-open = false; }
             check => { root.check-updates(); }
@@ -537,39 +608,31 @@ export component AppWindow inherits Window {
 
     if root.card-path != "" && root.allow-card-menu: Rectangle {
         TouchArea { clicked => { root.dismiss-card-menu(); } }
-        Rectangle {
-            width: 194px; height: 56px;
+        CardMenu {
             x: clamp(root.card-x - self.width + 17px, 10px, parent.width - self.width - 10px);
-            y: root.card-y + 23px + self.height < parent.height ?
-                root.card-y + 19px : root.card-y - 19px - self.height;
-            background: #282828; border-radius: 12px;
-            drop-shadow-color: #00000070; drop-shadow-blur: 16px; drop-shadow-offset-y: 4px;
-            Rectangle {
-                x: 5px; y: 6px; width: parent.width - 10px; height: parent.height - 12px;
-                border-radius: 8px; background: share-hit.has-hover ? #ffffff18 : transparent;
-                opacity: root.share-busy ? 0.5 : 1;
-                Image { x: 11px; width: 24px; height: 24px; source: @image-url("icons/share.svg"); }
-                Text { x: 48px; text: "Поделиться"; font-size: 15px; font-weight: 500; color: Theme.fg; }
-                share-hit := TouchArea {
-                    accessible-role: button; accessible-label: "Поделиться";
-                    mouse-cursor: pointer;
-                    function activate() {
-                        if !root.share-busy {
-                            root.share-card(root.card-path, root.card-x, root.card-y);
-                            root.dismiss-card-menu();
-                        }
-                    }
-                    accessible-action-default => { self.activate(); }
-                    pointer-event(e) => {
-                        if e.button == PointerEventButton.left && e.kind == PointerEventKind.down { self.activate(); }
-                    }
-                }
+            y: clamp(root.card-y + 23px + self.height < parent.height ?
+                root.card-y + 19px : root.card-y - 19px - self.height, 8px, parent.height - self.height - 8px);
+            sharing: root.share-busy; playing: root.in-player; offline: root.offline;
+            choose(op) => {
+                if op == FileAction.share {
+                    root.share-card(root.card-path, root.card-x, root.card-y);
+                    root.dismiss-card-menu();
+                } else { root.open-action(op); }
             }
         }
     }
+    if root.managing: FileDialog {
+        action: root.file-dialog; original: root.file-target; title: root.card-title;
+        can-move: root.selectable-destination;
+        location: root.destination; parent-dir: root.destination-parent; folders: root.destinations;
+        busy: root.file-busy; error: root.file-error;
+        cancel => { if !root.file-busy { root.file-result("",false); } }
+        submit(value) => { root.submit-file(root.file-dialog,value); }
+        browse(dir) => { root.submit-file(FileAction.browse,dir); }
+    }
     if root.library-message != "" && !root.watching: Rectangle {
         width: message.preferred-width + 36px; height: 40px;
-        y: parent.height - self.height - 26px; border-radius: 20px; background: #303030;
+        y: parent.height - self.height - 26px; border-radius: 20px; background: Theme.hover;
         message := Text { text: root.library-message; font-size: 14px; color: Theme.fg; }
     }
     if root.sorting && root.ready && !root.warning: Rectangle {
@@ -577,9 +640,9 @@ export component AppWindow inherits Window {
         Rectangle {
             x: parent.width - root.margin - self.width; y: root.status-y + 44px; width: root.sort-width; height: 101px;
             background: Theme.popup; border-radius: 14px; border-width: 1px; border-color: Theme.line;
-            for label[i] in [root.date-label,"По названию"]: Rectangle {
+            for label[i] in [root.date-label,@tr("Title")]: Rectangle {
                 x: 6px; y: 6px + i * 45px; width: parent.width - 12px; height: 44px;
-                border-radius: 9px; background: option-hit.has-hover ? #ffffff1f : transparent;
+                border-radius: 9px; background: option-hit.has-hover ? Theme.hover : transparent;
                 Text { x: 11px; text: label; color: Theme.fg; font-size: 14px; }
                 if root.title-order == (i == 1): Image {
                     x: parent.width - 29px; width: 18px; height: 18px;

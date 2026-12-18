@@ -22,7 +22,7 @@ mod common;
 use cards::Cards;
 use local_video_library::{
     config::AppPaths,
-    db::{FeedQuery, PreviewSettings, Sort},
+    db::{DisplaySettings, FeedQuery, PreviewSettings, Sort},
     scanner::worker::IndexEvent,
 };
 use slint::{ComponentHandle, ModelRc};
@@ -39,6 +39,8 @@ enum Request {
     HoverSeek(i64, f32),
     HoverToggle(i64, PreviewControl),
     PreviewSettings(PreviewSettings),
+    Display(DisplaySettings),
+    Manage(library::manage::Command),
     Rescan,
     Control(PlayerAction, f32),
     Backdrop(bool),
@@ -76,6 +78,24 @@ fn isolate_vlc_plugins() -> std::io::Result<()> {
         unsafe { std::env::remove_var("VLC_PLUGIN_PATH") };
         Ok(())
     }
+}
+
+fn apply_display(
+    w: &AppWindow,
+    settings: DisplaySettings,
+) -> Result<(), slint::SelectBundledTranslationError> {
+    use local_video_library::locale;
+    let russian = match settings.language {
+        1 => true,
+        2 => false,
+        _ => locale::system_russian(),
+    };
+    slint::select_bundled_translation(if russian { "ru" } else { "en" })?;
+    locale::set_russian(russian);
+    w.set_language(settings.language);
+    w.set_theme_mode(settings.theme);
+    w.set_show_paths(settings.show_paths);
+    Ok(())
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -143,6 +163,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     let mini = MiniWindow::new()?;
+    library::manage::bind(&window, tx.clone());
     playback::notes::bind(&window, tx.clone());
     translation::bind(&window, tx.clone());
     surfaces::bind(&window, &mini, tx.clone());
@@ -174,6 +195,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     let library = library::Library::open(paths, tx.clone(), window.as_weak())?;
+    apply_display(&window, library.display)?;
+    let display = tx.clone();
+    let weak = window.as_weak();
+    window.on_save_display(move |language, theme, show_paths| {
+        let value = DisplaySettings {
+            language,
+            theme,
+            show_paths,
+        };
+        if let Some(w) = weak.upgrade() {
+            let failed =
+                apply_display(&w, value).is_err() || display.send(Request::Display(value)).is_err();
+            w.set_preview_settings_error(failed);
+        }
+    });
     let service = std::thread::Builder::new()
         .name("library-views".into())
         .spawn(move || library.run(rx))?;
@@ -200,8 +236,11 @@ mod tests {
         use std::rc::Rc;
 
         // Advance the frame clock explicitly so no animation depends on host load.
-        struct TestPlatform(Rc<std::cell::Cell<u64>>);
+        struct TestPlatform(Rc<std::cell::Cell<u64>>, Rc<std::cell::RefCell<String>>);
         impl Platform for TestPlatform {
+            fn set_clipboard_text(&self, text: &str, _: platform::Clipboard) {
+                *self.1.borrow_mut() = text.to_string();
+            }
             fn duration_since_start(&self) -> std::time::Duration {
                 std::time::Duration::from_millis(self.0.get())
             }
@@ -211,12 +250,24 @@ mod tests {
             }
         }
         let clock = Rc::new(std::cell::Cell::new(0));
-        platform::set_platform(Box::new(TestPlatform(clock.clone()))).unwrap();
+        let clipboard = Rc::new(std::cell::RefCell::new(String::new()));
+        platform::set_platform(Box::new(TestPlatform(clock.clone(), clipboard.clone()))).unwrap();
         let advance = |ms| {
             clock.set(clock.get() + ms);
             platform::update_timers_and_animations();
         };
         let ui = super::AppWindow::new().unwrap();
+        ui.set_theme_mode(1);
+        let weak = ui.as_weak();
+        ui.on_save_display(move |language, theme, paths| {
+            let w = weak.unwrap();
+            slint::select_bundled_translation(if language == 1 { "ru" } else { "en" }).unwrap();
+            w.set_language(language);
+            w.set_theme_mode(theme);
+            w.set_show_paths(paths);
+        });
+        ui.invoke_copy_path("/Видео/Моя папка/1.mp4".into());
+        assert_eq!(clipboard.borrow().as_str(), "/Видео/Моя папка/1.mp4");
         ui.set_source_name("Кино".into());
         ui.set_working(true);
         ui.set_scanning(true);
@@ -291,7 +342,7 @@ mod tests {
         assert!(ui.get_choosing());
         ui.set_choosing(false);
 
-        // The update check has its own button and must not affect indexing.
+        // Updating Frame from settings must not affect indexing.
         let weak = ui.as_weak();
         ui.on_check_updates(move || {
             let ui = weak.unwrap();
@@ -299,14 +350,37 @@ mod tests {
             ui.set_checking_updates(true);
         });
         click(1113., 58.);
+        assert!(ui.get_preview_settings_open() && !ui.get_updates_open());
+        click(1110., 166.); // English
+        click(1110., 214.); // Light
+        click(1145., 276.);
+        advance(190);
+        assert_eq!(
+            (ui.get_language(), ui.get_theme_mode(), ui.get_show_paths()),
+            (2, 2, false)
+        );
+        assert!(window.take_snapshot().unwrap().as_slice()[0].r > 225);
+        click(1010., 166.); // Russian
+        click(1010., 214.); // Dark
+        click(1145., 276.);
+        advance(190);
+        assert_eq!(
+            (ui.get_language(), ui.get_theme_mode(), ui.get_show_paths()),
+            (1, 1, true)
+        );
+        assert!(window.take_snapshot().unwrap().as_slice()[0].r < 40);
+        click(970., 442.);
         assert!(ui.get_updates_open());
-        click(915., 217.);
+        click(773., 117.);
+        assert!(ui.get_preview_settings_open() && !ui.get_updates_open());
+        click(970., 442.);
+        click(945., 377.);
         assert!(ui.get_checking_updates());
-        click(915., 217.); // A second click while busy is ignored.
+        click(945., 377.); // A second click while busy is ignored.
         assert!(!ui.get_paused());
         ui.set_checking_updates(false);
         ui.set_new_version("2.0.0".into());
-        ui.set_update_status("Доступно обновление 2.0.0".into());
+        ui.set_update_status(super::UpdateStatus::Available);
         let installed = Rc::new(std::cell::Cell::new(0));
         let actions = installed.clone();
         let weak = ui.as_weak();
@@ -314,9 +388,9 @@ mod tests {
             actions.set(actions.get() + 1);
             weak.unwrap().set_installing(true);
         });
-        click(1090., 270.);
+        click(1090., 377.);
         assert_eq!(installed.get(), 1);
-        click(1090., 270.);
+        click(1090., 377.);
         click(620., 300.);
         assert_eq!(installed.get(), 1);
         assert!(ui.get_updates_open());
@@ -354,6 +428,8 @@ mod tests {
         }
         ui.set_source_name("".into());
         click(663., 58.);
+        assert!(ui.get_preview_settings_open());
+        click(550., 442.);
         assert!(ui.get_updates_open());
         click(707., 117.);
         assert!(!ui.get_updates_open());
@@ -501,6 +577,7 @@ mod tests {
         ui.set_cards(
             [super::VideoData {
                 key: "42".into(),
+                file_token: "42:144:1".into(),
                 relative: "Папка/Тест.mp4".into(),
                 title: "Тест".into(),
                 duration: "01:00:00".into(),
@@ -511,19 +588,19 @@ mod tests {
         );
         advance(20);
         window.take_snapshot().unwrap();
-        click(1061., 57.);
+        click(1113., 57.);
         assert!(ui.get_preview_settings_open());
-        click(1140., 211.);
+        click(1140., 364.);
         assert!(ui.get_preview_autoplay() && !ui.get_preview_history());
-        click(1140., 163.);
+        click(1140., 320.);
         click(600., 110.);
         assert!(!ui.get_preview_settings_open() && !ui.get_preview_autoplay());
         move_to(90., 280.);
         advance(10);
         advance(600);
         assert!(hovered.borrow().is_empty());
-        click(1061., 57.);
-        click(1140., 163.);
+        click(1113., 57.);
+        click(1140., 320.);
         click(600., 110.);
         assert!(ui.get_preview_autoplay() && !ui.get_preview_history());
         move_to(90., 280.);
@@ -596,6 +673,73 @@ mod tests {
         advance(20);
         assert_eq!(*shared.borrow(), ["Папка/Тест.mp4"]);
         assert_eq!(played.get(), 1);
+        use super::FileAction::*;
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let records = commands.clone();
+        let weak = ui.as_weak();
+        ui.on_manage(move |op, token, path, value| {
+            let w = weak.unwrap();
+            if op != Create {
+                assert_eq!(token, "42:144:1");
+                assert_eq!(path, "Папка/Тест.mp4");
+            }
+            if op == Browse {
+                w.set_selectable_destination(!value.is_empty());
+                w.set_destination(value.clone());
+                w.set_destinations(["Кино".into()].as_slice().into());
+                w.invoke_folders_ready();
+            } else {
+                records.borrow_mut().push((op, value.to_string()));
+                w.invoke_file_result("".into(), false);
+            }
+        });
+        let menu = |y| {
+            click(290., 382.);
+            advance(20);
+            click(210., y);
+            advance(20);
+            window.take_snapshot().unwrap();
+        };
+        let type_key = |key: &str| {
+            window.dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+            window.dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+        };
+        menu(469.);
+        assert_eq!(*commands.borrow(), [(CopyPath, String::new())]);
+        menu(598.);
+        assert_eq!(ui.get_file_dialog(), Trash);
+        click(475., 491.); // cancel, no delete command
+        assert_eq!(ui.get_file_dialog(), Idle);
+        assert_eq!(commands.borrow().len(), 1);
+        menu(598.);
+        click(720., 491.);
+        assert_eq!(commands.borrow().last().unwrap().0, Trash);
+        menu(511.);
+        assert_eq!(ui.get_file_dialog(), Rename);
+        type_key("Ж");
+        click(720., 491.);
+        assert_eq!(commands.borrow().last(), Some(&(Rename, "Ж".to_owned())));
+        menu(552.);
+        assert_eq!(ui.get_file_dialog(), MoveFile);
+        click(540., 329.);
+        advance(20);
+        assert_eq!(ui.get_destination(), "Кино");
+        click(722., 594.);
+        assert_eq!(
+            commands.borrow().last(),
+            Some(&(MoveFile, "Кино".to_owned()))
+        );
+        assert_eq!(played.get(), 1);
+        ui.set_section(1);
+        advance(20);
+        click(883., 173.);
+        advance(20);
+        window.take_snapshot().unwrap();
+        assert_eq!(ui.get_file_dialog(), Create);
+        type_key("Я");
+        click(720., 491.);
+        assert_eq!(commands.borrow().last(), Some(&(Create, "Я".to_owned())));
+        ui.set_section(0);
         ui.set_preview_autoplay(true);
         ui.set_cards(Default::default());
         ui.set_hover_id(Default::default());
