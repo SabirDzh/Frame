@@ -5,6 +5,7 @@ use super::{
     package::{self, EXECUTABLE, ROOT},
 };
 use local_video_library::volume::local_directory;
+use sha2::{Digest, Sha256};
 use std::{
     env, fs,
     io::{self, Read, Write},
@@ -25,12 +26,59 @@ fn invalid() -> io::Error {
     io::Error::other("Invalid Frame installation")
 }
 
+fn hash(path: &Path) -> io::Result<[u8; 32]> {
+    package::plain_file(path)?;
+    let mut hash = Sha256::new();
+    let mut input = fs::File::open(path)?;
+    let mut buf = [0; 65536];
+    loop {
+        let n = input.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
+    }
+    Ok(hash.finalize().into())
+}
+
+fn fingerprint(root: &Path) -> io::Result<[u8; 32]> {
+    fn add(dir: &Path, digest: &mut Sha256) -> io::Result<()> {
+        let mut files = fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
+        files.sort_by_key(|e| e.file_name());
+        for entry in files {
+            let name = entry.file_name().into_string().map_err(|_| invalid())?;
+            digest.update(name.as_bytes());
+            digest.update([0]);
+            let metadata = entry.path().symlink_metadata()?;
+            if package::reparse(&metadata) {
+                // check_tree accepts exactly one relative plugin index link.
+                if !cfg!(target_os = "macos") {
+                    return Err(invalid());
+                }
+                digest.update(b"L");
+                digest.update(fs::read_link(entry.path())?.as_os_str().as_encoded_bytes());
+                digest.update([0]);
+            } else if metadata.is_dir() {
+                digest.update(b"D");
+                add(&entry.path(), digest)?;
+                digest.update([0]);
+            } else {
+                digest.update(b"F");
+                digest.update(hash(&entry.path())?);
+            }
+        }
+        Ok(())
+    }
+    let mut digest = Sha256::new();
+    add(root, &mut digest)?;
+    Ok(digest.finalize().into())
+}
+
 pub(super) struct Staged {
     dir: PathBuf,
     target: PathBuf,
     version: String,
     cleanup: bool,
-    #[cfg(windows)]
     fingerprint: [u8; 32],
 }
 
@@ -87,7 +135,6 @@ impl Staged {
             target,
             version: version.to_owned(),
             cleanup: true,
-            #[cfg(windows)]
             fingerprint: [0; 32],
         };
         if local_directory(&stage.dir)? != stage.dir {
@@ -99,13 +146,15 @@ impl Staged {
         &self.dir
     }
 
-    #[cfg(windows)]
     pub fn seal(&mut self) -> io::Result<()> {
-        self.fingerprint = windows::fingerprint(&self.dir.join(ROOT))?;
-        let copy = self.dir.join(windows::HELPER);
-        fs::copy(self.target.join(EXECUTABLE), &copy)?;
-        if windows::hash(&copy)? != windows::hash(&self.target.join(EXECUTABLE))? {
-            return Err(invalid());
+        self.fingerprint = fingerprint(&self.dir.join(ROOT))?;
+        #[cfg(windows)]
+        {
+            let copy = self.dir.join(windows::HELPER);
+            fs::copy(self.target.join(EXECUTABLE), &copy)?;
+            if hash(&copy)? != hash(&self.target.join(EXECUTABLE))? {
+                return Err(invalid());
+            }
         }
         Ok(())
     }
@@ -135,11 +184,11 @@ impl Staged {
             return Err(invalid());
         }
         package::verify(&source, &self.version)?;
+        if fingerprint(&source)? != self.fingerprint {
+            return Err(invalid());
+        }
         #[cfg(windows)]
         {
-            if windows::fingerprint(&source)? != self.fingerprint {
-                return Err(invalid());
-            }
             windows::installed(&self.target)?;
             self.cleanup = false;
             windows::install(self)
@@ -247,4 +296,22 @@ pub(super) fn startup_notice() -> Option<crate::UpdateStatus> {
         let _ = output.flush();
     });
     Some(crate::UpdateStatus::Installed)
+}
+
+#[cfg(test)]
+mod seal_tests {
+    use super::*;
+    #[test]
+    fn publisher_signature_seal_detects_changed_staging_tree() {
+        let d = crate::common::Temp::new();
+        let file = d.path().join("tool");
+        fs::write(&file, b"v1").unwrap();
+        let before = fingerprint(d.path()).unwrap();
+        fs::write(&file, b"v2").unwrap();
+        assert_ne!(before, fingerprint(d.path()).unwrap());
+        fs::write(&file, b"v1").unwrap();
+        assert_eq!(before, fingerprint(d.path()).unwrap());
+        fs::rename(&file, d.path().join("other")).unwrap();
+        assert_ne!(before, fingerprint(d.path()).unwrap());
+    }
 }

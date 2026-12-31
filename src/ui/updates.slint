@@ -1,6 +1,6 @@
 import { Action, Theme, ScanRing } from "common.slint";
 
-export enum UpdateStatus { idle, available, current, ahead, missing, limited, invalid, incomplete, unavailable, offline, changed-release, unsupported, permission, verifying, downloading, checksum, storage, write-error, failed, restart-error, preparing, restarting, start-error, restored, installed }
+export enum UpdateStatus { idle, available, current, ahead, missing, limited, invalid, incomplete, unsigned, unavailable, offline, changed-release, unsupported, permission, verifying, downloading, checksum, storage, write-error, failed, restart-error, preparing, restarting, start-error, restored, installed }
 
 export component UpdatePanel inherits Rectangle {
     in property <string> installed;
@@ -13,6 +13,7 @@ export component UpdatePanel inherits Rectangle {
         status == UpdateStatus.missing ? @tr("No release is available on GitHub yet") :
         status == UpdateStatus.limited ? @tr("GitHub request limit reached. Try again later.") :
         status == UpdateStatus.invalid ? @tr("Couldn’t read the release version") :
+        status == UpdateStatus.unsigned ? @tr("Publisher signature could not be verified. Installation blocked.") :
         status == UpdateStatus.incomplete ? @tr("There is no build for your system yet") :
         status == UpdateStatus.unavailable ? @tr("GitHub is unavailable. Try again later.") :
         status == UpdateStatus.offline ? @tr("Couldn’t connect to GitHub. Try again later.") :

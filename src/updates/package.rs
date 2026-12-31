@@ -28,10 +28,11 @@ fn invalid() -> io::Error {
 pub(super) fn receive(
     asset: &Asset,
     dir: &Path,
+    cancel: &transport::DownloadCancel,
     progress: impl FnMut(i32) -> io::Result<()>,
 ) -> io::Result<()> {
     receive_from(asset, dir, progress, |sink| {
-        transport::download(asset, sink)
+        transport::download(asset, cancel, sink)
     })
 }
 
@@ -220,7 +221,7 @@ pub(super) fn plain_file(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn reparse(meta: &fs::Metadata) -> bool {
+pub(super) fn reparse(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;

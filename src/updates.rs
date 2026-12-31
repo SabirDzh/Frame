@@ -6,15 +6,14 @@ use slint::ComponentHandle;
 
 mod install;
 mod package;
+mod signature;
 mod transport;
+pub(crate) use transport::{DownloadCancel, github_binary, system_curl};
 #[cfg(windows)]
 #[path = "updates/winhttp.rs"]
 pub(crate) mod winhttp;
 use std::io;
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use transport::fetch;
 
@@ -34,6 +33,7 @@ enum Check {
     Invalid,
     Unavailable,
     Incomplete,
+    Unsigned,
 }
 
 fn parse_version(tag: &str) -> Option<[u64; 3]> {
@@ -154,6 +154,7 @@ fn finish(window: &AppWindow, result: Check) {
         Check::Limited => UpdateStatus::Limited,
         Check::Invalid => UpdateStatus::Invalid,
         Check::Incomplete => UpdateStatus::Incomplete,
+        Check::Unsigned => UpdateStatus::Unsigned,
         Check::Unavailable => UpdateStatus::Unavailable,
     };
     window.set_update_status(status);
@@ -169,9 +170,10 @@ fn start(window: &AppWindow) {
     if std::thread::Builder::new()
         .name("release-check".into())
         .spawn(move || {
-            let result = match fetch() {
+            let result = match fetch(None) {
                 Some((code, body)) => match compare(VERSION, code, &body) {
                     Check::New(version) if asset(&body, &version).is_none() => Check::Incomplete,
+                    Check::New(_) if signature::signature_id(&body).is_none() => Check::Unsigned,
                     other => other,
                 },
                 None => Check::Unavailable,
@@ -188,14 +190,14 @@ type Prepared = Arc<Mutex<Option<install::Staged>>>;
 
 #[derive(Default)]
 pub(super) struct Updater {
-    cancel: Arc<AtomicBool>,
+    cancel: Arc<DownloadCancel>,
     prepared: Prepared,
     worker: std::rc::Rc<std::cell::RefCell<Option<JoinHandle<()>>>>,
 }
 
 impl Updater {
     pub fn shutdown(self) -> io::Result<()> {
-        self.cancel.store(true, Ordering::Release);
+        self.cancel.cancel();
         if let Some(worker) = self.worker.borrow_mut().take() {
             worker
                 .join()
@@ -211,19 +213,22 @@ impl Updater {
 
 fn prepare(
     version: &str,
-    cancel: &AtomicBool,
+    cancel: &DownloadCancel,
     ui: &slint::Weak<AppWindow>,
 ) -> Result<install::Staged, UpdateStatus> {
     // Re-check the exact offer on click. Never silently install a different
     // release, or trust a stale tag after a release was withdrawn.
-    let (code, body) = fetch().ok_or(UpdateStatus::Offline)?;
+    let (code, body) = fetch(Some(cancel)).ok_or(UpdateStatus::Offline)?;
     if compare(VERSION, code, &body) != Check::New(version.to_owned()) {
         return Err(UpdateStatus::ChangedRelease);
     }
     let asset = asset(&body, version).ok_or(UpdateStatus::Unsupported)?;
+    if !signature::authenticate(&asset, &body, cancel) {
+        return Err(UpdateStatus::Unsigned);
+    }
     let stage = install::Staged::new(version).map_err(|_| UpdateStatus::Permission)?;
-    package::receive(&asset, stage.dir(), |percent| {
-        if cancel.load(Ordering::Acquire) {
+    package::receive(&asset, stage.dir(), cancel, |percent| {
+        if cancel.cancelled() {
             return Err(io::Error::other("Cancelled"));
         }
         let _ = ui.upgrade_in_event_loop(move |w| {
@@ -242,7 +247,6 @@ fn prepare(
         io::ErrorKind::PermissionDenied => UpdateStatus::WriteError,
         _ => UpdateStatus::Failed,
     })?;
-    #[cfg(windows)]
     let stage = {
         let mut job = stage;
         job.seal().map_err(|_| UpdateStatus::RestartError)?;
@@ -272,17 +276,16 @@ pub(super) fn bind(window: &AppWindow) -> Updater {
         window.set_installing(true);
         window.set_update_progress(0);
         window.set_update_status(UpdateStatus::Preparing);
-        cancel.store(false, Ordering::Release);
         let (ui, prepared, cancel) = (weak.clone(), prepared.clone(), cancel.clone());
         let work = std::thread::Builder::new()
             .name("frame-update".into())
             .spawn(move || {
                 let result = prepare(&version, &cancel, &ui);
-                if cancel.load(Ordering::Acquire) {
+                if cancel.cancelled() {
                     return;
                 }
                 let _ = ui.upgrade_in_event_loop(move |w| {
-                    if cancel.load(Ordering::Acquire) {
+                    if cancel.cancelled() {
                         return;
                     }
                     match result {
@@ -314,13 +317,17 @@ pub(super) fn bind(window: &AppWindow) -> Updater {
             start(&window);
         }
     });
+    updater
+}
+
+// A visible shell alone is insufficient to confirm a successful update.
+pub(super) fn startup(window: &AppWindow) {
     if let Some(message) = install::startup_notice() {
         window.set_update_status(message);
         window.invoke_show_update_result();
     } else {
         start(window);
     }
-    updater
 }
 
 #[cfg(test)]

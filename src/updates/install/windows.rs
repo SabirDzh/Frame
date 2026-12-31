@@ -2,7 +2,6 @@
 //! exit. A temporary copy of this exact binary performs the switch. No shell,
 //! elevated token, arbitrary target argument or external installer is used.
 use super::*;
-use sha2::{Digest, Sha256};
 use windows_sys::Win32::{
     Foundation::{CloseHandle, WAIT_OBJECT_0},
     System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
@@ -17,45 +16,6 @@ pub(super) fn installed(target: &Path) -> io::Result<()> {
         package::check_tree(target, name)?;
     }
     Ok(())
-}
-
-pub(super) fn hash(path: &Path) -> io::Result<[u8; 32]> {
-    package::plain_file(path)?;
-    let mut hash = Sha256::new();
-    let mut input = fs::File::open(path)?;
-    let mut buf = [0; 65536];
-    loop {
-        let n = input.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hash.update(&buf[..n]);
-    }
-    Ok(hash.finalize().into())
-}
-
-pub(super) fn fingerprint(root: &Path) -> io::Result<[u8; 32]> {
-    fn add(dir: &Path, digest: &mut Sha256) -> io::Result<()> {
-        let mut files = fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
-        files.sort_by_key(|e| e.file_name());
-        for entry in files {
-            let name = entry.file_name().into_string().map_err(|_| invalid())?;
-            digest.update(name.as_bytes());
-            digest.update([0]);
-            if entry.file_type()?.is_dir() {
-                digest.update(b"D");
-                add(&entry.path(), digest)?;
-                digest.update([0]);
-            } else {
-                digest.update(b"F");
-                digest.update(hash(&entry.path())?);
-            }
-        }
-        Ok(())
-    }
-    let mut digest = Sha256::new();
-    add(root, &mut digest)?;
-    Ok(digest.finalize().into())
 }
 
 fn valid_name(name: &str) -> bool {
