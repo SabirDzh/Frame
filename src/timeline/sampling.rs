@@ -57,10 +57,15 @@ fn targets(seconds: f32, step: f32, radius: i32, duration: f32) -> Vec<i64> {
     list
 }
 
+struct Reader {
+    player: VlcPlayer,
+    last: Option<super::Frame>,
+}
+
 // VLC 3 may display frame zero before applying a media start-time option.
 // Pause a silent preview reader once and only accept a picture after the
 // clock acknowledges the seek. No changes to the main player or its audio.
-fn open_paused(path: &std::path::Path, wanted: &impl Fn() -> bool) -> Option<VlcPlayer> {
+fn open_paused(path: &std::path::Path, wanted: &impl Fn() -> bool) -> Option<Reader> {
     let mut vlc = VlcPlayer::new_preview().ok()?;
     vlc.open_file(path, 0).ok()?;
     let start = Instant::now();
@@ -71,7 +76,12 @@ fn open_paused(path: &std::path::Path, wanted: &impl Fn() -> bool) -> Option<Vlc
                 vlc.set_paused(true);
                 pausing = true;
             }
-            State::Paused => return Some(vlc),
+            State::Paused => {
+                return Some(Reader {
+                    player: vlc,
+                    last: None,
+                });
+            }
             State::Ended | State::Failed => return None,
             _ => {}
         }
@@ -80,12 +90,8 @@ fn open_paused(path: &std::path::Path, wanted: &impl Fn() -> bool) -> Option<Vlc
     None
 }
 
-fn read_at(
-    vlc: &mut VlcPlayer,
-    ms: i64,
-    fresh: bool,
-    wanted: &impl Fn() -> bool,
-) -> Option<super::Frame> {
+fn read_at(reader: &mut Reader, ms: i64, wanted: &impl Fn() -> bool) -> Option<super::Frame> {
+    let vlc = &mut reader.player;
     let nearby = vlc.position_ms().abs_diff(ms) <= 100;
     vlc.take_frame();
     vlc.seek_ms(ms);
@@ -94,7 +100,12 @@ fn read_at(
     // after its clock has already advanced. Drain that initial display burst
     // before publishing. The same applies if the previous clock was
     // already within our tolerance before this seek was submitted.
-    let settle = Duration::from_millis(if fresh || nearby { 80 } else { 14 });
+    let settle = Duration::from_millis(if reader.last.is_none() || nearby {
+        80
+    } else {
+        14
+    });
+    let mut wait = settle;
     let mut first = None;
     let mut latest = None;
     while wanted() && start.elapsed() < Duration::from_secs(3) {
@@ -104,9 +115,22 @@ fn read_at(
         if vlc.position_ms().abs_diff(ms) <= 100 {
             if let Some(frame) = vlc.take_frame() {
                 first.get_or_insert_with(Instant::now);
+                // VLC can repaint the previous paused picture after reporting
+                // the new time. Wait only for repeats, with a fixed deadline
+                // from the first display so static scenes still complete.
+                wait = if reader
+                    .last
+                    .as_ref()
+                    .is_some_and(|old| old.as_bytes() == frame.as_bytes())
+                {
+                    Duration::from_millis(100)
+                } else {
+                    settle
+                };
                 latest = Some(frame);
             }
-            if first.is_some_and(|t| t.elapsed() >= settle) {
+            if first.is_some_and(|t| t.elapsed() >= wait) {
+                reader.last.clone_from(&latest);
                 return latest;
             }
         } else {
@@ -131,7 +155,7 @@ fn store_if_wanted(jobs: &Pending, cache: &Previews, ms: i64, frame: &super::Fra
 
 fn sample_batch(
     path: &std::path::Path,
-    reader: &mut Option<VlcPlayer>,
+    reader: &mut Option<Reader>,
     cache: &Previews,
     jobs: &Pending,
     batch: &[i64],
@@ -159,11 +183,12 @@ fn sample_batch(
         {
             continue;
         }
-        let fresh = reader.is_none();
-        if fresh {
+        if reader.is_none() {
             *reader = open_paused(path, &wanted);
         }
-        let Some(vlc) = reader.as_mut() else { break };
+        let Some(active_reader) = reader.as_mut() else {
+            break;
+        };
         // A moving pointer may supersede this seek. Give VLC a short
         // chance to finish it so the next request can use the same reader.
         let seek = Instant::now();
@@ -174,7 +199,7 @@ fn sample_batch(
                     && (job.contains(&ms) || seek.elapsed() < Duration::from_millis(120))
             }) && start.elapsed() < Duration::from_secs(12)
         };
-        let Some(frame) = read_at(vlc, ms, fresh, &active) else {
+        let Some(frame) = read_at(active_reader, ms, &active) else {
             // Never reuse a decoder with an unacknowledged seek in flight.
             *reader = None;
             break;
