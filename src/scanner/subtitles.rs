@@ -105,6 +105,20 @@ fn sidecar(root: &Path, video: &Path, ext: &str) -> io::Result<Track> {
     if !meta.is_file() || meta.len() > MAX_FILE {
         return Err(invalid());
     }
+    read_timed_file(
+        &path,
+        format!(
+            "{} · {}",
+            tr("Рядом с видео", "External"),
+            ext.to_uppercase()
+        ),
+    )
+}
+
+/// Read a bounded, local SRT/WebVTT track, including translated captions.
+pub fn read_timed_file(path: &Path, label: String) -> io::Result<Track> {
+    check_local_path(path)?;
+    crate::config::check_output(path)?;
     let mut open = fs::OpenOptions::new();
     open.read(true);
     #[cfg(target_os = "macos")]
@@ -127,14 +141,12 @@ fn sidecar(root: &Path, video: &Path, ext: &str) -> io::Result<Track> {
     if file.take(MAX_FILE + 1).read_to_string(&mut input)? as u64 > MAX_FILE {
         return Err(invalid());
     }
-    Ok(Track {
-        label: format!(
-            "{} · {}",
-            tr("Рядом с видео", "External"),
-            ext.to_uppercase()
-        ),
-        cues: timed_text(&input),
-    })
+    let mut cues = timed_text(&input);
+    if cues.is_empty() || cues.len() > MAX_CUES {
+        return Err(invalid());
+    }
+    cues.sort_by_key(|c| c.start);
+    Ok(Track { label, cues })
 }
 
 // ffprobe prints 16 bytes in a fixed-width hex column followed by a
@@ -181,6 +193,13 @@ fn ms(value: &str) -> Option<i64> {
     (s.abs() < 4_000_000.).then(|| (s * 1000.).round() as i64)
 }
 
+pub(super) fn text_codec(codec: &str) -> bool {
+    matches!(
+        codec,
+        "ass" | "ssa" | "subrip" | "webvtt" | "mov_text" | "text"
+    )
+}
+
 fn embedded(bytes: &[u8]) -> rusqlite::Result<Vec<Track>> {
     let db = Connection::open_in_memory()?;
     let Ok(data) = std::str::from_utf8(bytes) else {
@@ -201,10 +220,7 @@ fn embedded(bytes: &[u8]) -> rusqlite::Result<Vec<Track>> {
     while let Some(row) = rows.next()? {
         let index = row.get::<_, i64>(0)?;
         let codec = row.get::<_, String>(1)?;
-        if !matches!(
-            codec.as_str(),
-            "ass" | "ssa" | "subrip" | "webvtt" | "mov_text" | "text"
-        ) {
+        if !text_codec(&codec) {
             continue;
         }
         let language = row
@@ -264,6 +280,24 @@ fn embedded(bytes: &[u8]) -> rusqlite::Result<Vec<Track>> {
     Ok(tracks.into_iter().map(|(_, _, track)| track).collect())
 }
 
+// The player has already validated this video. Check only matching
+// local sidecars with the same containment and link rules as translation.
+#[cfg(target_os = "macos")]
+pub(crate) fn adjacent(video: &Path) -> Vec<Track> {
+    let Some(root) = video.parent() else {
+        return vec![];
+    };
+    ["srt", "vtt"]
+        .into_iter()
+        .filter_map(|ext| sidecar(root, video, ext).ok())
+        .filter(|t| !t.cues.is_empty() && t.cues.len() <= MAX_CUES)
+        .map(|mut track| {
+            track.cues.sort_by_key(|cue| cue.start);
+            track
+        })
+        .collect()
+}
+
 pub fn read(
     tools: &MediaTools,
     root: &Path,
@@ -279,11 +313,20 @@ pub fn read(
             tracks.push(track);
         }
     }
-    let result = media_tools::subtitle_packets(tools, &video, cancel)
-        .and_then(|raw| embedded(&raw).map_err(|_| invalid()));
+    let result = media_tools::subtitle_packets(tools, &video, cancel).and_then(|raw| {
+        raw.as_deref()
+            .map(embedded)
+            .transpose()
+            .map_err(|_| invalid())
+    });
     match result {
-        Ok(mut found) => tracks.append(&mut found),
-        Err(e) if !tracks.iter().any(|t| !t.cues.is_empty()) => return Err(e),
+        Ok(Some(mut found)) => tracks.append(&mut found),
+        Err(e)
+            if e.kind() == io::ErrorKind::Interrupted
+                || !tracks.iter().any(|t| !t.cues.is_empty()) =>
+        {
+            return Err(e);
+        }
         _ => {}
     }
     tracks.retain(|t| !t.cues.is_empty() && t.cues.len() <= MAX_CUES);

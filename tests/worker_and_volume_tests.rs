@@ -73,9 +73,17 @@ fn tools() -> MediaTools {
     let dir = std::env::var_os("LVL_TEST_TOOLS")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("target/media-tools")
-                .join(std::env::consts::OS)
+            let media = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/media-tools");
+            let arch = if cfg!(target_arch = "aarch64") {
+                "arm64"
+            } else {
+                "x86_64"
+            };
+            if cfg!(target_os = "macos") && media.join(arch).is_dir() {
+                media.join(arch)
+            } else {
+                media.join(std::env::consts::OS)
+            }
         });
     let tools = MediaTools::from_directory(&dir);
     assert!(
@@ -1120,4 +1128,145 @@ fn file_commands_during_scan_discard_old_paths_before_publishing() {
     assert_eq!(rows[0].rel_path, "after.mp4");
     assert_eq!(rows[0].status, "done");
     ctrl.shutdown();
+}
+
+#[test]
+fn download_import_adds_one_video_and_respects_user_pause() {
+    use local_video_library::scanner::files::LibraryFiles;
+    let temp = Temp::new();
+    let (source, paths, db) = new_library(&temp);
+    let work = temp.path().join("Загрузка");
+    fs::create_dir(&work).unwrap();
+    let worker = IndexerController::start(paths.clone(), tools()).unwrap();
+    wait_phase(&worker, Phase::Idle);
+    worker.pause_user();
+    wait_phase(&worker, Phase::Paused);
+    let saved = db.library_root().unwrap().unwrap();
+    let files = LibraryFiles::open(&db, &saved, &paths.data).unwrap();
+    fs::write(
+        work.join("part-1.bin"),
+        include_bytes!("fixtures/tones.mp4"),
+    )
+    .unwrap();
+    let existing = work.join("ready.mp4");
+    fs::write(&existing, b"preserve").unwrap();
+    let video = worker
+        .import_slot()
+        .assemble(&tools(), &work, &|| false, &|_| {})
+        .unwrap();
+    let scratch_file = video.path().to_owned();
+    assert_eq!(fs::read(&existing).unwrap(), b"preserve");
+    let pending = files
+        .destination("")
+        .unwrap()
+        .stage(video, "Ролик", &|| false)
+        .unwrap();
+    assert!(!scratch_file.exists());
+    let (rel, id) = files.publish_download(pending).unwrap();
+    assert!(source.join(rel).is_file());
+    worker.imported(id.unwrap());
+    assert_eq!(worker.state().phase, Phase::Paused);
+    assert_eq!(db.queue_counts().unwrap().pending, 1);
+    // This file would appear if scheduling an imported item rescanned the drive.
+    fs::write(
+        source.join("later.mp4"),
+        include_bytes!("fixtures/tones.mp4"),
+    )
+    .unwrap();
+    worker.resume_user();
+    wait_phase(&worker, Phase::Idle);
+    let counts = db.queue_counts().unwrap();
+    assert_eq!((counts.done, counts.pending, counts.failed), (1, 0, 0));
+    assert!(
+        db.video_card(id.unwrap())
+            .unwrap()
+            .unwrap()
+            .thumb_path
+            .is_some()
+    );
+    worker.shutdown();
+}
+
+#[test]
+fn download_rejects_playlists_audio_only_and_cancelled_imports() {
+    use local_video_library::scanner::media_tools::prepare_download;
+    let temp = Temp::new();
+    let input = temp.path().join("part-1.bin");
+    fs::write(&input, b"#EXTM3U\nhttps://example.com/movie.ts").unwrap();
+    assert!(prepare_download(&tools(), temp.path(), &|| false).is_err());
+    fs::write(&input, include_bytes!("fixtures/tones.mp4")).unwrap();
+    let err = prepare_download(&tools(), temp.path(), &|| true).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
+    let audio = temp.path().join("part-2.bin");
+    let status = Command::new(tools().ffmpeg)
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-protocol_whitelist",
+            "file",
+            "-threads",
+            "1",
+            "-i",
+        ])
+        .args([&input])
+        .args(["-vn", "-c", "copy", "-f", "mp4", "-n"])
+        .args([&audio])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let ready = prepare_download(&tools(), temp.path(), &|| false).unwrap();
+    let data = Command::new(tools().ffprobe)
+        .args([
+            "-v",
+            "error",
+            "-protocol_whitelist",
+            "file",
+            "-threads",
+            "1",
+            "-show_entries",
+            "stream=codec_type",
+            "-of",
+            "csv=p=0",
+        ])
+        .args([ready])
+        .output()
+        .unwrap();
+    let streams = String::from_utf8_lossy(&data.stdout);
+    assert!(data.status.success() && streams.contains("audio") && streams.contains("video"));
+    let other = Temp::new();
+    fs::copy(audio, other.path().join("part-1.bin")).unwrap();
+    assert!(prepare_download(&tools(), other.path(), &|| false).is_err());
+}
+
+#[test]
+fn download_assembly_waits_for_playback_without_losing_manual_pause() {
+    let tmp = Temp::new();
+    let (_, paths, _db) = new_library(&tmp);
+    let worker = IndexerController::start(paths, tools()).unwrap();
+    wait_phase(&worker, Phase::Idle);
+    worker.pause_user();
+    assert!(worker.pause_for_playback(Duration::from_secs(2)));
+    let work = tmp.path().join("download");
+    fs::create_dir(&work).unwrap();
+    fs::write(
+        work.join("part-1.bin"),
+        include_bytes!("fixtures/tones.mp4"),
+    )
+    .unwrap();
+    let slot = worker.import_slot();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let task = thread::spawn(move || {
+        slot.assemble(&tools(), &work, &|| false, &|waiting| {
+            tx.send(waiting).unwrap()
+        })
+    });
+    assert!(rx.recv_timeout(Duration::from_secs(2)).unwrap());
+    assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+    worker.set_player_active(false);
+    assert!(!rx.recv_timeout(Duration::from_secs(2)).unwrap());
+    assert!(task.join().unwrap().unwrap().path().is_file());
+    assert!(worker.state().user_paused);
+    assert_eq!(worker.state().phase, Phase::Paused);
+    worker.shutdown();
 }

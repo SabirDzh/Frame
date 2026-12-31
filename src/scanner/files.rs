@@ -1,4 +1,6 @@
 //! The only file management entry points. The indexer and decoder remain read-only.
+pub mod audio;
+pub mod import;
 mod native;
 use super::{db_error, exclusions, source_file};
 use crate::{

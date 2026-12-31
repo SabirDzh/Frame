@@ -140,6 +140,7 @@ bindings! {
     audio_get_track(*mut Player)->c_int;
     audio_set_track(*mut Player,c_int)->c_int;
     video_get_spu_description(*mut Player)->*mut Description;
+    video_get_size(*mut Player,c_uint,*mut c_uint,*mut c_uint)->c_int;
     video_get_spu(*mut Player)->c_int;
     video_set_spu(*mut Player,c_int)->c_int;
     track_description_list_release(*mut Description);
@@ -199,8 +200,11 @@ pub fn prepare_playback() {
     static START: std::sync::Once = std::sync::Once::new();
     START.call_once(|| {
         let _ = std::thread::Builder::new()
-            .name("vlc-prepare".into())
+            .name("playback-prepare".into())
             .spawn(|| {
+                if !PLAYBACK_REQUESTED.load(Ordering::Relaxed) {
+                    super::video_toolbox::prepare();
+                }
                 if PLAYBACK_REQUESTED.load(Ordering::Relaxed)
                     || !shared_api().is_ok_and(|api| api.cached_plugins)
                 {

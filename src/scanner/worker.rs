@@ -1,5 +1,6 @@
 use super::{
     db_error,
+    files::import::PreparedDownload,
     media_tools::{self, MediaTools},
     scan, source_file,
 };
@@ -53,6 +54,8 @@ struct Control {
     state: IndexerState,
     stop: bool,
     scan_requested: bool,
+    index_requested: bool,
+    importing: bool,
     walking: bool,
     persist_pause: bool,
     preferred: VecDeque<i64>,
@@ -80,7 +83,7 @@ impl Shared {
 
     fn interrupt(&self) -> bool {
         let c = self.lock();
-        c.stop || c.state.user_paused || c.state.player_active
+        c.stop || c.importing || c.state.user_paused || c.state.player_active
     }
     // Never hold the controller lock while talking to SQLite or waiting on a process.
     // None means no work is in flight: only an explicit notification can wake the thread.
@@ -99,7 +102,7 @@ impl Shared {
             if c.stop {
                 return Err(io::Error::new(io::ErrorKind::Interrupted, "shutdown"));
             }
-            if c.state.user_paused || c.state.player_active {
+            if c.importing || c.state.user_paused || c.state.player_active {
                 c.state.phase = Phase::Paused;
                 self.changed.notify_all();
             } else if let Some(active) = phase {
@@ -111,11 +114,17 @@ impl Shared {
                 return Ok(());
             } else if c.scan_requested {
                 c.scan_requested = false;
+                c.index_requested = false;
                 c.state.phase = Phase::Scanning;
                 c.state.scanned = 0;
                 c.state.generated = 0;
                 c.state.failed = 0;
                 c.state.last_error = None;
+                (self.notify)(IndexEvent::State);
+                return Ok(());
+            } else if c.index_requested {
+                c.index_requested = false;
+                c.state.phase = Phase::Indexing;
                 (self.notify)(IndexEvent::State);
                 return Ok(());
             } else if c.state.phase == Phase::Paused {
@@ -132,7 +141,83 @@ pub struct IndexerController {
     handle: Mutex<Option<JoinHandle<()>>>,
 }
 
+/// Only the local assembly step shares the indexer's single FFmpeg slot.
+/// The network transfer never holds it. Playback has priority over both.
+pub struct ImportSlot(Arc<Shared>);
+
+struct Reservation<'a>(&'a Shared);
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        self.0.lock().importing = false;
+        self.0.changed.notify_all();
+    }
+}
+
+impl ImportSlot {
+    pub fn assemble(
+        &self,
+        tools: &MediaTools,
+        dir: &Path,
+        cancel: &dyn Fn() -> bool,
+        waiting: &dyn Fn(bool),
+    ) -> io::Result<PreparedDownload> {
+        let shared = &self.0;
+        loop {
+            let mut c = shared.lock();
+            let mut reservation = None;
+            let mut told = false;
+            loop {
+                if c.stop || cancel() {
+                    drop(c);
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                if !c.state.player_active && !c.importing {
+                    c.importing = true;
+                    reservation = Some(Reservation(shared));
+                    shared.changed.notify_all();
+                }
+                if reservation.is_some()
+                    && !c.state.player_active
+                    && matches!(c.state.phase, Phase::Paused | Phase::Faulted)
+                {
+                    break;
+                }
+                if c.state.player_active && reservation.is_some() {
+                    drop(c);
+                    drop(reservation.take());
+                    c = shared.lock();
+                    continue;
+                }
+                if !told {
+                    waiting(true);
+                    told = true;
+                }
+                c = shared
+                    .changed
+                    .wait_timeout(c, Duration::from_millis(150))
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0;
+            }
+            drop(c);
+            waiting(false);
+            let result = media_tools::prepare_download(tools, dir, &|| {
+                let c = shared.lock();
+                c.stop || c.state.player_active || cancel()
+            });
+            drop(reservation);
+            if !matches!(&result,Err(e) if e.kind()==io::ErrorKind::Interrupted) || cancel() {
+                return result.and_then(PreparedDownload::new);
+            }
+            // Retry in a fresh staging directory when playback stops.
+        }
+    }
+}
+
 impl IndexerController {
+    pub fn import_slot(&self) -> ImportSlot {
+        ImportSlot(self.shared.clone())
+    }
+
     pub fn start(paths: AppPaths, tools: MediaTools) -> io::Result<Self> {
         Self::start_notifying(paths, tools, |_| {})
     }
@@ -173,6 +258,8 @@ impl IndexerController {
                 },
                 stop: false,
                 scan_requested: true,
+                index_requested: false,
+                importing: false,
                 walking: false,
                 persist_pause: false,
                 preferred: VecDeque::new(),
@@ -261,14 +348,16 @@ impl IndexerController {
             .wait_timeout_while(self.shared.lock(), timeout, |c| {
                 !c.stop
                     && c.state.player_active
-                    && !matches!(
-                        c.state.phase,
-                        Phase::Paused | Phase::Stopped | Phase::Faulted
-                    )
+                    && (c.importing
+                        || !matches!(
+                            c.state.phase,
+                            Phase::Paused | Phase::Stopped | Phase::Faulted
+                        ))
             })
             .unwrap_or_else(|e| e.into_inner());
         let paused = control.state.player_active
             && !control.stop
+            && !control.importing
             && matches!(control.state.phase, Phase::Paused | Phase::Faulted);
         drop(control);
         if !paused {
@@ -283,6 +372,18 @@ impl IndexerController {
             c.scan_requested |= c.walking;
             c.state.generated = 0;
             c.state.failed = 0;
+        });
+    }
+    /// A single new row wakes the JPEG queue without walking the disk.
+    /// Discard an in-flight snapshot that could hide the newly added file.
+    pub fn imported(&self, id: i64) {
+        self.update(|c| {
+            c.scan_requested |= c.walking;
+            c.index_requested = true;
+            c.state.generated = 0;
+            c.state.failed = 0;
+            c.preferred.truncate(31);
+            c.preferred.push_front(id);
         });
     }
     pub fn request_scan(&self) {
@@ -354,42 +455,44 @@ fn run(shared: &Shared, db: &Db, paths: &AppPaths, tools: &MediaTools) -> io::Re
             shared.lock().state.phase = Phase::Disconnected;
             continue;
         };
-        let mut reported = 0;
-        let mut last_update = Instant::now();
-        shared.lock().walking = true;
-        let scan_result = scan(&root, db, Some(paths.storage_root()), |matched| {
-            // Reuse the walk's checkpoints. Don't query SQLite per frame or
-            // flood Slint with events on a fast cached volume.
-            if matched > reported
-                && (reported == 0
-                    || last_update.elapsed() >= Duration::from_millis(150)
-                    || shared.interrupt())
-            {
-                shared.lock().state.scanned = matched;
-                (shared.notify)(IndexEvent::Progress(matched));
-                reported = matched;
-                last_update = Instant::now();
-            }
-            shared.ready(db, Some(Phase::Scanning))?;
+        if shared.lock().state.phase == Phase::Scanning {
+            let mut reported = 0;
+            let mut last_update = Instant::now();
+            shared.lock().walking = true;
+            let scan_result = scan(&root, db, Some(paths.storage_root()), |matched| {
+                // Reuse the walk's checkpoints. Don't query SQLite per frame or
+                // flood Slint with events on a fast cached volume.
+                if matched > reported
+                    && (reported == 0
+                        || last_update.elapsed() >= Duration::from_millis(150)
+                        || shared.interrupt())
+                {
+                    shared.lock().state.scanned = matched;
+                    (shared.notify)(IndexEvent::Progress(matched));
+                    reported = matched;
+                    last_update = Instant::now();
+                }
+                shared.ready(db, Some(Phase::Scanning))?;
+                if shared.lock().scan_requested {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                Ok(())
+            });
+            shared.lock().walking = false;
             if shared.lock().scan_requested {
-                return Err(io::ErrorKind::Interrupted.into());
+                continue;
             }
-            Ok(())
-        });
-        shared.lock().walking = false;
-        if shared.lock().scan_requested {
-            continue;
+            if !connected(&root, &saved) {
+                shared.lock().state.phase = Phase::Disconnected;
+                continue;
+            }
+            let stats = scan_result?;
+            shared.lock().state.scanned = stats.matched;
+            (shared.notify)(IndexEvent::Scanned(
+                db.queue_counts().map_err(db_error)?,
+                stats.changed,
+            ));
         }
-        if !connected(&root, &saved) {
-            shared.lock().state.phase = Phase::Disconnected;
-            continue;
-        }
-        let stats = scan_result?;
-        shared.lock().state.scanned = stats.matched;
-        (shared.notify)(IndexEvent::Scanned(
-            db.queue_counts().map_err(db_error)?,
-            stats.changed,
-        ));
         loop {
             shared.ready(db, Some(Phase::Indexing))?;
             // A requested refresh takes priority over the remaining JPEG queue.

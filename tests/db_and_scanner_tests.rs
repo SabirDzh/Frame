@@ -371,27 +371,28 @@ fn completed_scan_reconciles_old_queue_and_keeps_history_and_thumbnail_identity(
 }
 
 #[test]
-fn scanner_matches_only_nine_extensions_and_distinct_hardlink_names() {
+fn scanner_matches_supported_extensions_and_distinct_hardlink_names() {
     let dir = Temp::new();
     let root = dir.path().join("source");
     let nested = root.join("Фильмы");
     fs::create_dir_all(&nested).unwrap();
     for suffix in [
-        "mp4", "MKV", "avi", "MoV", "webm", "wmv", "flv", "m4v", "ts", "txt", "m3u", "pls", "xspf",
-        "exe", "mp4.exe",
+        "mp4", "MKV", "avi", "MoV", "webm", "wmv", "flv", "m4v", "ts", "m2ts", "MtS", "m2t", "3GP",
+        "3g2", "asf", "QT", "f4v", "txt", "m3u", "pls", "xspf", "exe", "mp4.exe",
     ] {
-        let bytes: &[u8] = if suffix == "ts" {
+        let bytes: &[u8] = if matches!(suffix, "ts" | "m2ts" | "MtS" | "m2t") {
             &[0x47; 564]
         } else {
             b"file"
         };
         fs::write(nested.join(format!("Иван.{suffix}")), bytes).unwrap();
     }
+    fs::write(nested.join("code.mts"), b"export const value = true;").unwrap();
     fs::hard_link(nested.join("Иван.mp4"), root.join("copy.MP4")).unwrap();
     let db = Db::open(&dir.path().join("db.sqlite")).unwrap();
-    assert_eq!(ALLOWED_EXTENSIONS.len(), 9);
-    assert_eq!(scan_directory(&root, &db).unwrap().matched, 10);
-    assert_eq!(db.queue_counts().unwrap().pending, 10);
+    assert_eq!(ALLOWED_EXTENSIONS.len(), 17);
+    assert_eq!(scan_directory(&root, &db).unwrap().matched, 18);
+    assert_eq!(db.queue_counts().unwrap().pending, 18);
     assert_eq!(
         db.query_feed(&FeedQuery {
             rel_dir: Some("Фильмы".into()),
@@ -399,7 +400,7 @@ fn scanner_matches_only_nine_extensions_and_distinct_hardlink_names() {
         })
         .unwrap()
         .len(),
-        9
+        17
     );
     assert!(db.upsert_scanned_file("../other.mp4", 0, 0).is_err());
     assert!(db.upsert_scanned_file("/absolute/video.mp4", 0, 0).is_err());
@@ -444,6 +445,68 @@ fn unsafe_database_links_are_rejected_before_an_sqlite_write() {
         assert!(Db::open(&db_path).is_err());
         assert_eq!(fs::read(&file).unwrap(), b"read only");
     }
+}
+
+#[test]
+fn feed_pagination_and_folders_groups_paths_before_counting_children() {
+    let temp = Temp::new();
+    let path = temp.path().join("folders.sqlite");
+    let db = Db::open(&path).unwrap();
+    for folder in [
+        "Сезон 2",
+        "Сезон 2/Клипы",
+        "Сезон 2/Клипы/Бонус",
+        "Сезон 10",
+    ] {
+        for file in ["Кадр_%.mp4", "КадрXX.mp4", "Другое.mp4"] {
+            db.upsert_scanned_file(&format!("Дом/{folder}/{file}"), 1, 1)
+                .unwrap();
+        }
+    }
+    db.upsert_scanned_file("Дом/Прямой.mp4", 1, 1).unwrap();
+    db.upsert_scanned_file("Дом0/Мимо/Кадр_%.mp4", 1, 1)
+        .unwrap();
+    let hidden = db
+        .upsert_scanned_file("Дом/Скрыто/Кадр_%.mp4", 1, 1)
+        .unwrap();
+    let conn = Connection::open(&path).unwrap();
+    conn.execute("UPDATE videos SET listed=0 WHERE id=?1", params![hidden])
+        .unwrap();
+    conn.execute(
+        "INSERT INTO created_folders(rel_dir) VALUES('Дом/Сезон 2/Пусто'),('Дом/Сезон 3')",
+        params![],
+    )
+    .unwrap();
+    let reader = Db::open_catalog(&path).unwrap();
+    let children = |parent, search| {
+        reader
+            .child_folders(parent, search)
+            .unwrap()
+            .into_iter()
+            .map(|f| (f.name, f.count))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        children("Дом", ""),
+        vec![
+            ("Сезон 2".to_owned(), 9),
+            ("Сезон 3".to_owned(), 0),
+            ("Сезон 10".to_owned(), 3)
+        ]
+    );
+    assert_eq!(
+        children("Дом", "кадр_%"),
+        vec![("Сезон 2".to_owned(), 3), ("Сезон 10".to_owned(), 1)]
+    );
+    assert_eq!(
+        children("Дом/Сезон 2", ""),
+        vec![("Клипы".to_owned(), 6), ("Пусто".to_owned(), 0)]
+    );
+    assert!(children("Дом", "Нет совпадений").is_empty());
+    assert_eq!(
+        children("", "кадр_%"),
+        vec![("Дом".to_owned(), 4), ("Дом0".to_owned(), 1)]
+    );
 }
 
 #[test]
@@ -810,4 +873,47 @@ fn timed_notes_keep_their_video_time_and_text_across_scans() {
     db.delete_note(a, first).unwrap();
     assert_eq!(db.notes(a).unwrap().len(), 2);
     assert!(db.delete_note(a, first).is_err());
+}
+
+#[test]
+fn catalog_reader_history_keeps_tie_order_and_never_writes() {
+    let dir = Temp::new();
+    let file = dir.path().join("reader.sqlite");
+    assert!(Db::open_catalog(&file).is_err());
+    assert!(!file.exists());
+    let writer = Db::open(&file).unwrap();
+    let reader = Db::open_catalog(&file).unwrap();
+    let mut ids = Vec::new();
+    for i in 0..3 {
+        let id = writer
+            .upsert_scanned_file(&format!("Folder/{i}.mp4"), 1, 1)
+            .unwrap();
+        ids.push(id);
+        writer.save_position(id, 5000).unwrap();
+    }
+    let sql = Connection::open(&file).unwrap();
+    sql.execute("UPDATE playback_progress SET updated_at=100", [])
+        .unwrap();
+    let q = FeedQuery {
+        continuing: true,
+        ..Default::default()
+    };
+    let got = reader
+        .query_feed(&q)
+        .unwrap()
+        .into_iter()
+        .map(|row| row.id)
+        .collect::<Vec<_>>();
+    ids.reverse();
+    assert_eq!(got, ids);
+    assert!(reader.save_position(ids[0], 6000).is_err());
+    let (count, children) = reader
+        .catalog_summary(&FeedQuery {
+            rel_dir: Some(String::new()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(count, 0);
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0].count, 3);
 }

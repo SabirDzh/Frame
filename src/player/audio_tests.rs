@@ -67,14 +67,15 @@ fn check_tone(player: &VlcPlayer, sink: &Samples, expected: f64) {
     );
 }
 
-fn test_player(mut player: VlcPlayer) -> (common::Temp, Box<Samples>, VlcPlayer) {
-    let temp = common::Temp::new();
+fn capture(player: &mut VlcPlayer) -> Box<Samples> {
     let sink = Box::new(Samples::new(Vec::with_capacity(RATE)));
+    player.init_software().unwrap();
+    let raw = player.software.as_ref().unwrap().player;
     // SAFETY: the boxed sink outlives the player, and receive only takes
     // shared references to it. Drop stops LibVLC synchronously.
     unsafe {
         (player.api.audio_set_callbacks)(
-            player.player,
+            raw,
             receive,
             None,
             None,
@@ -82,8 +83,14 @@ fn test_player(mut player: VlcPlayer) -> (common::Temp, Box<Samples>, VlcPlayer)
             None,
             std::ptr::from_ref(&*sink).cast_mut().cast(),
         );
-        (player.api.audio_set_format)(player.player, c"S16N".as_ptr(), RATE as u32, 1);
+        (player.api.audio_set_format)(raw, c"S16N".as_ptr(), RATE as u32, 1);
     }
+    sink
+}
+
+fn test_player(mut player: VlcPlayer) -> (common::Temp, Box<Samples>, VlcPlayer) {
+    let temp = common::Temp::new();
+    let sink = capture(&mut player);
     let file = temp.path().join("tones.mp4");
     std::fs::write(&file, include_bytes!("../../tests/fixtures/tones.mp4")).unwrap();
     player.open_file(&file, 0).unwrap();
@@ -154,4 +161,31 @@ fn audio_effects_change_real_pcm_and_switch_off_cleanly() {
     assert!(readings[1] > 1.05);
     assert!(readings[2] > readings[1]);
     assert!((readings[3] - 1.).abs() < 0.08);
+}
+
+// Optional external speech fixture. No network request or user sound output.
+#[test]
+fn vot_mp3_decodes_into_memory() {
+    let Some(path) = std::env::var_os("LVL_TEST_VOT_MP3") else {
+        return;
+    };
+    let voice = super::VoiceSource::read(&std::path::PathBuf::from(path)).unwrap();
+    let mut player = VlcPlayer::create(super::Output::Voice).unwrap();
+    let sink = capture(&mut player);
+    player.open_voice(&voice, 1000).unwrap();
+    wait_until(&player, || player.position_ms() > 1400);
+    eprintln!(
+        "VOT mp3: time={} length={} expected={:?}",
+        player.position_ms(),
+        player.duration_ms(),
+        voice.duration_ms
+    );
+    assert!(sink.lock().unwrap().iter().any(|s| s.unsigned_abs() > 30));
+    player.set_paused(true);
+    wait_until(&player, || player.state() == State::Paused);
+    player.seek_ms(5000);
+    assert!(player.set_rate(1.5));
+    player.set_paused(false);
+    wait_until(&player, || player.position_ms() > 5100);
+    assert!((player.rate() - 1.5).abs() < 0.01);
 }

@@ -17,6 +17,7 @@ use std::{
 // One current request, even if a trackpad produces hundreds of pointer events.
 // An empty list cancels the gesture. None terminates the reader for this video.
 type Pending = Arc<Mutex<Option<Vec<i64>>>>;
+const READER_IDLE: Duration = Duration::from_secs(2);
 
 pub struct Sampler {
     pending: Pending,
@@ -85,41 +86,57 @@ fn read_at(
     fresh: bool,
     wanted: &impl Fn() -> bool,
 ) -> Option<super::Frame> {
+    let nearby = vlc.position_ms().abs_diff(ms) <= 100;
     vlc.take_frame();
     vlc.seek_ms(ms);
     let start = Instant::now();
     // On the very first seek, VLC 3 may repaint the paused opening frame
     // after its clock has already advanced. Drain that initial display burst
-    // before publishing. Subsequent seeks reuse the same paused reader.
-    let settle = Duration::from_millis(if fresh { 80 } else { 14 });
+    // before publishing. The same applies if the previous clock was
+    // already within our tolerance before this seek was submitted.
+    let settle = Duration::from_millis(if fresh || nearby { 80 } else { 14 });
     let mut first = None;
     let mut latest = None;
     while wanted() && start.elapsed() < Duration::from_secs(3) {
         if matches!(vlc.state(), State::Failed | State::Ended) {
             break;
         }
-        if vlc.position_ms().abs_diff(ms) <= 100
-            && let Some(frame) = vlc.take_frame()
-        {
-            first.get_or_insert_with(Instant::now);
-            latest = Some(frame);
-        }
-        if first.is_some_and(|t| t.elapsed() >= settle) {
-            return latest;
+        if vlc.position_ms().abs_diff(ms) <= 100 {
+            if let Some(frame) = vlc.take_frame() {
+                first.get_or_insert_with(Instant::now);
+                latest = Some(frame);
+            }
+            if first.is_some_and(|t| t.elapsed() >= settle) {
+                return latest;
+            }
+        } else {
+            first = None;
+            latest = None;
         }
         thread::sleep(Duration::from_millis(6));
     }
     None
 }
 
+// Make the last relevance check and insertion atomic with respect to the
+// pointer callback. Notify Slint only after releasing both locks.
+fn store_if_wanted(jobs: &Pending, cache: &Previews, ms: i64, frame: &super::Frame) -> bool {
+    let latest = jobs.lock().unwrap_or_else(|e| e.into_inner());
+    if !latest.as_ref().is_some_and(|job| job.contains(&ms)) {
+        return false;
+    }
+    cache.insert(ms, frame);
+    true
+}
+
 fn sample_batch(
     path: &std::path::Path,
+    reader: &mut Option<VlcPlayer>,
     cache: &Previews,
     jobs: &Pending,
     batch: &[i64],
     notify: &impl Fn(),
 ) {
-    let mut reader = None;
     let start = Instant::now();
     for &ms in batch {
         let wanted = || {
@@ -144,14 +161,45 @@ fn sample_batch(
         }
         let fresh = reader.is_none();
         if fresh {
-            reader = open_paused(path, &wanted);
+            *reader = open_paused(path, &wanted);
         }
-        let Some(vlc) = &mut reader else { break };
-        if let Some(frame) = read_at(vlc, ms, fresh, &wanted) {
-            cache.insert(ms, &frame);
-            notify();
+        let Some(vlc) = reader.as_mut() else { break };
+        // A moving pointer may supersede this seek. Give VLC a short
+        // chance to finish it so the next request can use the same reader.
+        let seek = Instant::now();
+        let active = || {
+            let latest = jobs.lock().unwrap_or_else(|e| e.into_inner());
+            latest.as_ref().is_some_and(|job| {
+                !job.is_empty()
+                    && (job.contains(&ms) || seek.elapsed() < Duration::from_millis(120))
+            }) && start.elapsed() < Duration::from_secs(12)
+        };
+        let Some(frame) = read_at(vlc, ms, fresh, &active) else {
+            // Never reuse a decoder with an unacknowledged seek in flight.
+            *reader = None;
+            break;
+        };
+        if !store_if_wanted(jobs, cache, ms, &frame) {
+            break;
+        }
+        notify();
+    }
+}
+
+// Block indefinitely when no file is open. Never poll an idle decoder.
+fn wait_for_request<T>(
+    requests: &mpsc::Receiver<()>,
+    reader: &mut Option<T>,
+    idle: Duration,
+) -> bool {
+    if reader.is_some() {
+        match requests.recv_timeout(idle) {
+            Ok(()) => return true,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return false,
+            Err(mpsc::RecvTimeoutError::Timeout) => *reader = None,
         }
     }
+    requests.recv().is_ok()
 }
 
 impl Sampler {
@@ -182,13 +230,16 @@ impl Sampler {
         let handle = thread::Builder::new()
             .name("seek-previews".into())
             .spawn(move || {
-                while requests.recv().is_ok() {
+                let mut reader = None;
+                while wait_for_request(&requests, &mut reader, READER_IDLE) {
                     let Some(batch) = jobs.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
                         break;
                     };
-                    // Release the decoder at the end of every batch. Idle
-                    // workers wait on the channel without polling the file.
-                    sample_batch(&path, &cache, &jobs, &batch, &notify);
+                    if batch.is_empty() {
+                        reader = None;
+                    } else {
+                        sample_batch(&path, &mut reader, &cache, &jobs, &batch, &notify);
+                    }
                 }
             })
             .ok();
@@ -203,6 +254,44 @@ impl Sampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn precise_seek_keeps_a_warm_reader_then_releases_it_while_idle() {
+        let (wake, requests) = mpsc::channel();
+        let (guard, released) = mpsc::channel::<()>();
+        let mut reader = Some(guard);
+        wake.send(()).unwrap();
+        assert!(wait_for_request(&requests, &mut reader, READER_IDLE));
+        assert!(reader.is_some());
+        let worker = thread::spawn(move || {
+            assert!(wait_for_request(&requests, &mut reader, Duration::ZERO));
+            assert!(reader.is_none());
+            assert!(!wait_for_request(&requests, &mut reader, READER_IDLE));
+        });
+        assert_eq!(
+            released.recv_timeout(Duration::from_secs(2)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+        wake.send(()).unwrap();
+        drop(wake);
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn precise_seek_discards_superseded_and_cancelled_frames() {
+        let jobs = Arc::new(Mutex::new(Some(vec![2_000, 3_000])));
+        let cache = Previews::default();
+        let frame = super::super::Frame::new(8, 4);
+        assert!(!store_if_wanted(&jobs, &cache, 1_000, &frame));
+        assert!(store_if_wanted(&jobs, &cache, 2_000, &frame));
+        *jobs.lock().unwrap() = Some(Vec::new());
+        assert!(!store_if_wanted(&jobs, &cache, 3_000, &frame));
+        *jobs.lock().unwrap() = None;
+        assert!(!store_if_wanted(&jobs, &cache, 3_000, &frame));
+        let data = cache.0.lock().unwrap();
+        assert_eq!(data.requested.len(), 1);
+        assert_eq!(data.requested[0].0, 2_000);
+    }
 
     #[test]
     fn precise_seek_limits_the_visible_range_and_prioritizes_the_pointer() {
@@ -250,10 +339,13 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let sampler = Sampler::start(file.clone(), cache.clone(), move || tx.send(()).unwrap());
         let batch = targets(3., 1., 3, 6.);
-        *sampler.pending.lock().unwrap() = Some(batch.clone());
-        sampler.wake.send(()).unwrap();
-        for _ in &batch {
-            rx.recv_timeout(Duration::from_secs(8)).unwrap();
+        // First the hover, then the strip, using the same paused decoder.
+        for request in [&batch[..1], &batch[1..]] {
+            *sampler.pending.lock().unwrap() = Some(request.to_vec());
+            sampler.wake.send(()).unwrap();
+            for _ in request {
+                rx.recv_timeout(Duration::from_secs(8)).unwrap();
+            }
         }
         let pictures = cache.0.lock().unwrap();
         let samples = &pictures.requested;

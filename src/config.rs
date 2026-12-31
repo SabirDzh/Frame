@@ -131,7 +131,7 @@ pub(crate) fn check_output(path: &Path) -> io::Result<()> {
     }
 }
 
-pub(crate) fn single_link(file: &fs::File) -> io::Result<()> {
+pub fn single_link(file: &fs::File) -> io::Result<()> {
     #[cfg(unix)]
     let count = {
         use std::os::unix::fs::MetadataExt;
