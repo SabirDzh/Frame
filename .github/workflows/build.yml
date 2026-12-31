@@ -100,7 +100,7 @@ jobs:
           cp "$mountpoint/VLC.app/Contents/MacOS/plugins/libcompressor_plugin.dylib" target/libvlc/macos/vlc/plugins/
           zsh scripts/package.zsh dist "$runtime/Resources" "$arch"
           ditto -x -k "dist/$PACKAGE.zip" "$RUNNER_TEMP/built"
-          app="$RUNNER_TEMP/built/Frame.app"
+          app="${RUNNER_TEMP:A}/built/Frame.app"
           codesign --verify --deep --strict --verbose=1 "$app"
           [[ $(lipo -archs "$app/Contents/MacOS/Frame") == "$arch" ]]
           export LVL_TEST_TOOLS="$app/Contents/Helpers"
@@ -115,7 +115,23 @@ jobs:
         run: |
           $env:MSYSTEM = 'MINGW64'
           $env:CHERE_INVOKING = '1'
-          & 'C:\msys64\usr\bin\bash.exe' -lc 'set -e; pacman -S --needed --noconfirm make nasm tar xz mingw-w64-x86_64-gcc; bash scripts/build-media.sh windows'
+          $script = @'
+          set -eu
+          pacman -S --needed --noconfirm make nasm tar xz diffutils mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils
+          # MSYS2 names these tools ar.exe, nm.exe, etc. FFmpeg uses the
+          # same target-prefixed names as the macOS cross compiler.
+          tools=$(mktemp -d)
+          for tool in ar nm ranlib strip windres objcopy; do
+            if ! command -v "x86_64-w64-mingw32-$tool" >/dev/null; then
+              ln -s "/mingw64/bin/$tool.exe" "$tools/x86_64-w64-mingw32-$tool.exe"
+            fi
+          done
+          export PATH="$tools:$PATH"
+          x86_64-w64-mingw32-ar --version
+          x86_64-w64-mingw32-nm --version
+          bash scripts/build-media.sh windows
+          '@
+          & 'C:\msys64\usr\bin\bash.exe' -lc ($script -replace "`r", "")
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Test and package Windows
