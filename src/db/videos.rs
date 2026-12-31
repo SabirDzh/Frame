@@ -322,7 +322,7 @@ impl Db {
             };
         }
         let sql = if filter.continuing {
-            ordered!(history, history, "p.updated_at DESC,v.id DESC")
+            ordered!(history, history, "p.updated_at DESC,p.video_id DESC")
         } else if filter.rel_dir.is_some() {
             ordered!(feed, folder, "v.added_at DESC,v.id DESC")
         } else if !filter.search.is_empty() && total < filter.limit.min(100) {
@@ -364,12 +364,26 @@ impl Db {
         Ok(pages)
     }
 
+    /// Keep both sides of a folder view on the same committed snapshot.
+    pub fn catalog_summary(&self, filter: &FeedQuery) -> Result<(u32, Vec<Folder>)> {
+        let tx = self.conn.unchecked_transaction()?;
+        let count = self.count_feed(filter)?;
+        let folders = match &filter.rel_dir {
+            Some(dir) => self.child_folders(dir, &filter.search)?,
+            None => Vec::new(),
+        };
+        tx.commit()?;
+        Ok((count, folders))
+    }
+
     pub fn count_feed(&self, filter: &FeedQuery) -> Result<u32> {
         Ok(self
             .conn
             .prepare_cached(if filter.continuing {
+                // No ordering needed here. Scan by video_id so both tables
+                // are traversed in the same order, avoiding random lookups.
                 concat!(
-                    "SELECT count(*) FROM playback_progress p CROSS JOIN videos v ON v.id=p.video_id",
+                    "SELECT count(*) FROM playback_progress p NOT INDEXED CROSS JOIN videos v ON v.id=p.video_id",
                     filters!(history)
                 )
             } else if filter.rel_dir.is_some() {
@@ -384,6 +398,16 @@ impl Db {
 
     // Match neighbor() exactly. The folder and position come from the
     // current row, independent of filters or sorting in the library.
+    pub fn preceding_count(&self, id: i64) -> Result<u32> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT count(*) FROM videos a JOIN videos v ON v.rel_dir=a.rel_dir
+             WHERE a.id=?1 AND a.listed=1 AND v.listed=1 AND (v.title_key,v.id)<(a.title_key,a.id)",
+            )?
+            .query_row(params![id], |r| r.get(0))?)
+    }
+
     pub fn following_count(&self, id: i64) -> Result<u32> {
         Ok(self
             .conn
@@ -422,14 +446,18 @@ impl Db {
         // In SQLite's BINARY order the successor of '/' is '0'. The range
         // excludes the parent itself and similarly named siblings, even when
         // the name contains literal '%', '_' or non-ASCII characters.
+        // The listed-folder index is ordered by the complete path. Count
+        // matches in that order first, so substring extraction and the final
+        // grouping touch one row per directory instead of one per video.
         macro_rules! children {
             ($range:literal) => {
                 concat!(
                     "WITH paths(tail,n) AS (
-                    SELECT substr(rel_dir,length(?1)+1),1 FROM videos
+                    SELECT substr(rel_dir,length(?1)+1),count(*) FROM videos
                     WHERE listed=1 AND rel_dir>?1 ",
                     $range,
                     " AND (?2 IS NULL OR title_fold LIKE ?2 ESCAPE '\\')
+                    GROUP BY rel_dir
                     UNION ALL SELECT substr(rel_dir,length(?1)+1),0 FROM created_folders
                     WHERE ?2 IS NULL AND rel_dir>?1 ",
                     $range,
@@ -469,6 +497,35 @@ impl Db {
 pub struct Folder {
     pub name: String,
     pub count: u32,
+}
+
+/// Snapshot of the player's queue position, independent of the catalog filter.
+pub struct QueuePage {
+    pub id: i64,
+    pub index: usize,
+    pub has_next: bool,
+    pub dir: String,
+    pub start: usize,
+    pub limit: usize,
+}
+
+impl QueuePage {
+    pub fn read(&self, db: &Db) -> Result<Vec<VideoCard>> {
+        // A video opened from history may no longer be listed.
+        if self.start == 0 && self.index == 0 && !self.has_next {
+            return Ok(db.video_card(self.id)?.into_iter().collect());
+        }
+        if self.start > self.index {
+            return db.following_page(self.id, self.start - self.index - 1, self.limit);
+        }
+        db.query_feed(&FeedQuery {
+            rel_dir: Some(self.dir.clone()),
+            sort: Sort::Title,
+            offset: self.start as u32,
+            limit: self.limit as u32,
+            ..Default::default()
+        })
+    }
 }
 
 fn pattern(search: &str) -> Option<String> {

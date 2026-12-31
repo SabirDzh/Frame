@@ -1,7 +1,7 @@
 mod notes;
-pub use notes::VideoNote;
+pub use notes::{NoteImage, VideoNote};
 mod playback;
-pub use playback::{DisplaySettings, PreviewSettings};
+pub use playback::{DisplaySettings, PreviewSettings, VideoSettings};
 mod queue;
 mod selection;
 mod videos;
@@ -11,7 +11,7 @@ use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
 use std::path::Path;
-pub use videos::{FeedQuery, Folder, Sort, VideoCard};
+pub use videos::{FeedQuery, Folder, QueuePage, Sort, VideoCard};
 
 #[derive(Debug)]
 pub enum DbError {
@@ -47,7 +47,7 @@ pub struct Db {
 }
 
 impl Db {
-    pub fn open(db_path: &Path) -> Result<Self> {
+    fn validate_files(db_path: &Path) -> Result<()> {
         if db_path != Path::new(":memory:") {
             for suffix in ["", "-wal", "-shm", "-journal"] {
                 let mut path = db_path.as_os_str().to_os_string();
@@ -56,6 +56,25 @@ impl Db {
                     .map_err(|_| DbError::Invalid("Unsafe or inaccessible SQLite file"))?;
             }
         }
+        Ok(())
+    }
+
+    /// Dedicated reader for a library already initialized by Db::open.
+    /// Never migrate, create a missing database or take a writer lock here.
+    pub fn open_catalog(db_path: &Path) -> Result<Self> {
+        Self::validate_files(db_path)?;
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        let conn = Connection::open_with_flags(db_path, flags)?;
+        conn.query_row("PRAGMA busy_timeout=5000", params![], |_| Ok(()))?;
+        conn.execute("PRAGMA trusted_schema=OFF", params![])?;
+        conn.execute("PRAGMA temp_store=MEMORY", params![])?;
+        Ok(Self { conn })
+    }
+
+    pub fn open(db_path: &Path) -> Result<Self> {
+        Self::validate_files(db_path)?;
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_CREATE
             | OpenFlags::SQLITE_OPEN_NO_MUTEX
@@ -104,7 +123,18 @@ impl Db {
              ON videos(rel_dir,added_at DESC,id DESC) WHERE listed=1",
             params![],
         )?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_progress_recent
+             ON playback_progress(updated_at DESC,video_id DESC) WHERE position_ms>0",
+            params![],
+        )?;
         notes::prepare(&conn)?;
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS video_sources(
+                video_id INTEGER PRIMARY KEY REFERENCES videos(id) ON DELETE CASCADE,
+                size_bytes INTEGER NOT NULL,mtime_unix INTEGER NOT NULL,public_url TEXT NOT NULL)",
+            params![],
+        )?;
         conn.execute(
             "CREATE TABLE IF NOT EXISTS created_folders(rel_dir TEXT PRIMARY KEY NOT NULL)",
             params![],

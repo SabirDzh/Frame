@@ -9,6 +9,28 @@ pub struct PreviewSettings {
 }
 
 impl Db {
+    /// Keep a link across renames, but never offer it for a replaced file.
+    pub fn remember_video_source(&self, id: i64, url: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO video_sources(video_id,size_bytes,mtime_unix,public_url)
+             SELECT id,size_bytes,mtime_unix,?2 FROM videos WHERE id=?1",
+            params![id, url],
+        )?;
+        Ok(())
+    }
+
+    pub fn video_source(&self, id: i64) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT s.public_url FROM video_sources s JOIN videos v ON s.video_id=v.id
+             WHERE v.id=?1 AND s.size_bytes=v.size_bytes AND s.mtime_unix=v.mtime_unix",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     fn prepare_preview_settings(&self) -> Result<()> {
         self.conn.execute(
             "CREATE TABLE IF NOT EXISTS preview_settings(
@@ -186,4 +208,77 @@ impl Db {
             params![value.language,value.theme,value.show_paths])?;
         Ok(())
     }
+}
+
+/// Player output preferences live in the registry, independent of the media.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VideoSettings {
+    pub quality: i32,
+    pub sharpen: bool,
+}
+
+impl Db {
+    fn prepare_video_settings(&self) -> Result<()> {
+        self.conn.execute(
+            "CREATE TABLE IF NOT EXISTS video_settings(
+                id INTEGER PRIMARY KEY CHECK(id=1),
+                quality INTEGER NOT NULL CHECK(quality BETWEEN 0 AND 7),
+                sharpen INTEGER NOT NULL CHECK(sharpen IN(0,1)))",
+            [],
+        )?;
+        Ok(())
+    }
+
+    pub fn video_settings(&self) -> Result<VideoSettings> {
+        self.prepare_video_settings()?;
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT quality,sharpen FROM video_settings WHERE id=1",
+                [],
+                |r| {
+                    Ok(VideoSettings {
+                        quality: r.get(0)?,
+                        sharpen: r.get(1)?,
+                    })
+                },
+            )
+            .optional()?
+            .unwrap_or_default())
+    }
+
+    pub fn save_video_settings(&self, value: VideoSettings) -> Result<()> {
+        self.prepare_video_settings()?;
+        self.conn.execute(
+            "INSERT INTO video_settings(id,quality,sharpen) VALUES(1,?1,?2)
+             ON CONFLICT(id) DO UPDATE SET quality=excluded.quality,sharpen=excluded.sharpen",
+            params![value.quality, value.sharpen],
+        )?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn quality_settings_persist_without_changing_display_preferences() {
+    let dir = crate::common::Temp::new();
+    let path = dir.path().join("settings.sqlite");
+    let db = Db::open(&path).unwrap();
+    assert_eq!(db.video_settings().unwrap(), VideoSettings::default());
+    let value = VideoSettings {
+        quality: 3,
+        sharpen: true,
+    };
+    db.save_video_settings(value).unwrap();
+    assert!(
+        db.save_video_settings(VideoSettings {
+            quality: 8,
+            ..value
+        })
+        .is_err()
+    );
+    drop(db);
+    let db = Db::open(&path).unwrap();
+    assert_eq!(db.video_settings().unwrap(), value);
+    assert_eq!(db.display_settings().unwrap(), DisplaySettings::default());
 }
