@@ -63,7 +63,7 @@ jobs:
             ~/.cargo/registry/index
           key: registry-${{ matrix.host }}-${{ hashFiles('Cargo.lock') }}
 
-      # Reuse only the pinned FFmpeg 9.1 / LibVLC 3.0.24 files and notices.
+      # Reuse only pinned LibVLC 3.0.24 and notices. Build FFmpeg with MP3 below.
       # Never run or ship the previous Frame executable.
       - name: Verify the media runtime archive
         shell: bash
@@ -84,10 +84,10 @@ jobs:
           set -uo pipefail
           arch=$(uname -m)
           [[ "$PACKAGE" == "Frame-macOS-$arch" ]]
+          zsh scripts/test-skia-pins.zsh
           ditto -x -k media.zip "$RUNNER_TEMP/media"
           runtime="$RUNNER_TEMP/media/Frame.app/Contents"
           mkdir -p target/media-tools target/libvlc
-          ditto "$runtime/Helpers" target/media-tools/macos
           ditto "$runtime/Frameworks" target/libvlc/macos
           # v0.1.1 didn't include the dynamics compressor. Extract only that
           # module from the exact same, checksum-pinned VideoLAN release.
@@ -107,7 +107,16 @@ jobs:
           export LVL_TEST_VLC="$app/Contents/Frameworks"
           export FRAME_VLC_CACHE="$app/Contents/Resources/plugins.dat"
           export FRAME_TEST_ARCHIVE="$PWD/dist/$PACKAGE.zip"
-          cargo test --frozen -- --test-threads=1
+          zsh scripts/skia-cargo.zsh "$arch" test -- --test-threads=1
+
+      - name: Build offline MP3 tools for Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:MSYSTEM = 'MINGW64'
+          $env:CHERE_INVOKING = '1'
+          & 'C:\msys64\usr\bin\bash.exe' -lc 'set -e; pacman -S --needed --noconfirm make nasm tar xz mingw-w64-x86_64-gcc; bash scripts/build-media.sh windows'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Test and package Windows
         if: runner.os == 'Windows'
@@ -123,9 +132,13 @@ jobs:
           $runtime = "$env:RUNNER_TEMP\media\Frame"
           $stage = "$env:RUNNER_TEMP\stage\Frame"
           New-Item -ItemType Directory -Force $stage, dist | Out-Null
-          foreach ($dir in 'tools', 'FFmpeg', 'VideoLAN') {
+          foreach ($dir in 'FFmpeg', 'VideoLAN') {
             Copy-Item "$runtime\$dir" $stage -Recurse
           }
+          New-Item -ItemType Directory -Force "$stage\tools" | Out-Null
+          Copy-Item "$runtime\tools\vlc" "$stage\tools" -Recurse
+          Copy-Item target\media-tools\windows\ff*.exe "$stage\tools"
+          Copy-Item target\media-tools\windows\README.txt "$stage\FFmpeg"
           curl.exe --fail --location --retry 3 --proto '=https' --proto-redir '=https' -o vlc.7z https://download.videolan.org/pub/videolan/vlc/3.0.24/win64/vlc-3.0.24-win64.7z
           if ((Get-FileHash vlc.7z -Algorithm SHA256).Hash -ne '1ed59c09152e78aff84663fa76efab26057716576db74332858810e5ef54ae1f') { throw 'VLC archive SHA-256 mismatch' }
           7z e vlc.7z 'vlc-3.0.24/plugins/audio_filter/libcompressor_plugin.dll' "-o$stage\tools\vlc\plugins" -y

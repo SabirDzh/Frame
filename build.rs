@@ -1,6 +1,28 @@
 use std::{env, path::PathBuf, process::Command};
 
+#[cfg(feature = "frame-pinned-skia")]
+#[path = "scripts/skia_env.rs"]
+mod skia_env;
+
 fn main() {
+    #[cfg(feature = "frame-pinned-skia")]
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        // Cargo's forced [env] config is visible here even though the release
+        // wrapper cleared its shell environment. Never link an alternate Skia.
+        for key in [
+            "SKIA_BINARIES_URL",
+            "FRAME_PINNED_SKIA_URL",
+            "FORCE_SKIA_BUILD",
+            "FORCE_SKIA_BINARIES_DOWNLOAD",
+            "SKIA_SOURCE_DIR",
+            "SKIA_LIBRARY_SEARCH_PATH",
+            "SKIA_DEBUG",
+            "DOCS_RS",
+        ] {
+            println!("cargo:rerun-if-env-changed={key}");
+        }
+        skia_env::verify().expect("verified Skia release build");
+    }
     slint_build::compile_with_config(
         "src/ui/app.slint",
         slint_build::CompilerConfiguration::new()
@@ -12,6 +34,7 @@ fn main() {
         windows_resources();
     }
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        video_toolbox();
         // Only the packager supplies a cache, generated from the matching
         // thin LibVLC slice. Local development works without a VLC installation.
         println!("cargo:rerun-if-env-changed=FRAME_VLC_CACHE");
@@ -66,4 +89,71 @@ fn windows_resources() {
         .expect("Windows resource compiler required (rc.exe or windres)");
     assert!(status.success(), "failed to compile assets/Frame.rc");
     println!("cargo:rustc-link-arg-bins={}", output.display());
+}
+
+// Build the system framework bridge for the target slice, including Intel
+// releases built on Apple Silicon. No Xcode tools are needed for Windows.
+fn video_toolbox() {
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let arch = match env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {
+        "aarch64" => "arm64",
+        "x86_64" => "x86_64",
+        _ => panic!("unsupported Mac architecture"),
+    };
+    let mut objects = Vec::new();
+    for (dir, bridge) in [
+        ("player", "video_toolbox"),
+        ("player", "av_tracks"),
+        ("updates", "signature"),
+        ("translation", "keychain"),
+    ] {
+        let source = format!("src/{dir}/{bridge}.m");
+        let object = out.join(format!("{bridge}.o"));
+        println!("cargo:rerun-if-changed={source}");
+        let result = Command::new("xcrun")
+            .args([
+                "--sdk",
+                "macosx",
+                "clang",
+                "-arch",
+                arch,
+                "-mmacosx-version-min=11.0",
+                "-O3",
+                "-fobjc-arc",
+                "-fblocks",
+                "-Wno-deprecated-declarations",
+                "-c",
+            ])
+            .arg(&source)
+            .arg("-o")
+            .arg(&object)
+            .status()
+            .expect("compile AVFoundation bridge");
+        assert!(result.success(), "failed to compile {source}");
+        objects.push(object);
+    }
+    assert!(
+        Command::new("xcrun")
+            .args(["libtool", "-static", "-o"])
+            .arg(out.join("libframe_video.a"))
+            .args(objects)
+            .status()
+            .expect("archive VideoToolbox bridge")
+            .success()
+    );
+    println!("cargo:rustc-link-search=native={}", out.display());
+    println!("cargo:rustc-link-lib=static=frame_video");
+    for framework in [
+        "AVFoundation",
+        "Foundation",
+        "Security",
+        "CoreMedia",
+        "CoreVideo",
+        "CoreImage",
+        "Metal",
+        "CoreGraphics",
+        "VideoToolbox",
+    ] {
+        println!("cargo:rustc-link-lib=framework={framework}");
+    }
 }
