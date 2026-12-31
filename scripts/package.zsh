@@ -45,6 +45,14 @@ build_and_sign() {
         RUSTFLAGS="--remap-path-prefix=$HOME=/build -C strip=symbols" \
         zsh scripts/skia-cargo.zsh "$arch" build --release "${args[@]}"
     copy_slice "$binary" "$app/Contents/MacOS/Frame" "$arch"
+    # Frame ships no Swift runtime. Reject a binary that would fail at launch
+    # before the signature check, even when cross-compiling the Intel slice.
+    local libraries
+    libraries=$(otool -L "$app/Contents/MacOS/Frame")
+    if [[ "$libraries" == *'@rpath/libswift'* ]]; then
+        echo "Unresolved Swift compatibility library in Frame ($arch). Check MACOSX_DEPLOYMENT_TARGET." >&2
+        exit 1
+    fi
     codesign --force -s - --timestamp=none "$app"
     codesign --verify --strict --deep --verbose=1 "$app"
 }

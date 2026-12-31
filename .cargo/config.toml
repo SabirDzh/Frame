@@ -1,0 +1,4 @@
+[env]
+# Match Info.plist and the Objective-C bridges. An older Intel deployment
+# target makes CoreMedia link a Swift compatibility library via @rpath.
+MACOSX_DEPLOYMENT_TARGET = "11.0"
