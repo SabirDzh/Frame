@@ -72,6 +72,8 @@ component Choice inherits Rectangle {
 // fixed height throughout the transition so ListView keeps its scroll anchor.
 export component FollowingPanel inherits TouchArea {
     in property <[VideoData]> cards;
+    in property <int> first;
+    private property <int> count: max(0, cards.length - first);
     in property <float> progress;
     in property <length> panel-height;
     in property <bool> opened;
@@ -105,13 +107,13 @@ export component FollowingPanel inherits TouchArea {
         width: 3 * root.slot; height: root.panel-height + root.gutter / 2;
         horizontal-scrollbar-policy: always-off;
         vertical-scrollbar-policy: always-off;
-        for row[i] in ceil(root.cards.length / 3): TouchArea {
+        for row[i] in ceil(root.count / 3): TouchArea {
             height: root.row-height; width: list.width;
             scroll-event(e) => { root.scroll-by(e.delta-y); return accept; }
-            for column[j] in min(3, root.cards.length - i * 3): Choice {
+            for column[j] in min(3, root.count - i * 3): Choice {
                 x: j * root.slot; y: root.gutter / 2;
                 width: root.slot; height: parent.height - root.gutter / 2;
-                video: root.cards[i * 3 + j]; gutter: root.gutter; compact: root.compact;
+                video: root.cards[root.first + i * 3 + j]; gutter: root.gutter; compact: root.compact;
                 choose(key) => { if root.opened { root.choose(key); } }
             }
         }

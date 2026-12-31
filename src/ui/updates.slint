@@ -41,10 +41,7 @@ export component UpdatePanel inherits Rectangle {
     callback back();
     callback check();
     private property <bool> available: latest != "";
-    width: 444px; height: 332px; border-radius: 20px;
-    border-width: 1px; border-color: Theme.line; background: Theme.dialog;
-    drop-shadow-color: Theme.shadow; drop-shadow-blur: 24px; drop-shadow-offset-y: 6px;
-    TouchArea {}
+
     Text { y: 20px; height: 23px; text: @tr("Updates"); font-size: 17px; font-weight: 650; color: Theme.fg; }
     if !root.installing: Rectangle {
         for label[i] in [@tr("Settings"), @tr("Close")]: Rectangle {

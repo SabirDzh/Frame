@@ -1,9 +1,18 @@
 import { PlayerAction, PlaybackInfo, Speeds } from "player_controls.slint";
 
+export global PlayerShortcuts {
+    public pure function fullscreen(e: KeyEvent) -> bool {
+        return e.text == Key.F11 || (e.modifiers.alt && e.text == Key.Return)
+            || ((e.text == "f" || e.text == "F" || e.text == "а" || e.text == "А") &&
+                ((!e.modifiers.meta && !e.modifiers.control && !e.modifiers.alt) || (e.modifiers.meta && e.modifiers.control)));
+    }
+}
+
 // The same shortcuts are available on the large and floating surfaces.
 // Accept the matching Russian key positions without changing text input.
 export component PlayerKeys inherits FocusScope {
     in property <bool> active;
+    in property <PlayerAction> fullscreen-action: PlayerAction.fullscreen;
     in property <PlaybackInfo> info;
     in property <int> audio-count;
     in property <int> sub-count;
@@ -16,10 +25,8 @@ export component PlayerKeys inherits FocusScope {
         if !root.active { return reject; }
         if e.text == Key.Escape {
             if !e.repeat { root.escape(); }
-        } else if e.text == Key.F11 || (e.modifiers.alt && e.text == Key.Return)
-            || ((e.text == "f" || e.text == "F" || e.text == "а" || e.text == "А") &&
-                ((!e.modifiers.meta && !e.modifiers.control && !e.modifiers.alt) || (e.modifiers.meta && e.modifiers.control))) {
-            if !e.repeat { root.command(PlayerAction.fullscreen,0); }
+        } else if PlayerShortcuts.fullscreen(e) {
+            if !e.repeat { root.command(root.fullscreen-action,0); }
         } else if e.text == Key.Backspace || (e.text == Key.LeftArrow && e.modifiers.alt)
             || ((e.modifiers.control || e.modifiers.meta) && (e.text == "[" || e.text == "х" || e.text == "Х" || e.text == "w" || e.text == "W" || e.text == "ц" || e.text == "Ц")) {
             if !e.repeat { root.command(PlayerAction.back,0); }
@@ -45,7 +52,9 @@ export component PlayerKeys inherits FocusScope {
             root.command(PlayerAction.toggle,0);
         } else if e.text == "m" || e.text == "M" || e.text == "ь" || e.text == "Ь" { root.mute(); }
         else if e.text == "c" || e.text == "C" || e.text == "с" || e.text == "С" { root.captions(); }
-        else if e.text == "i" || e.text == "I" || e.text == "ш" || e.text == "Ш" { root.command(PlayerAction.pip,0); }
+        else if e.text == "i" || e.text == "I" || e.text == "ш" || e.text == "Ш" {
+            root.command(e.modifiers.shift ? PlayerAction.dock : PlayerAction.pip,0);
+        }
         else if e.text == "t" || e.text == "T" || e.text == "е" || e.text == "Е" { root.zoom(); }
         else if e.text == Key.PageDown || (e.modifiers.shift && (e.text == "N" || e.text == "n" || e.text == "Т" || e.text == "т")) {
             root.command(PlayerAction.next,0);

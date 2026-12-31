@@ -1,3 +1,4 @@
+import { Motion } from "motion.slint";
 import { Caption } from "translation.slint";
 import { EndActions } from "end_actions.slint";
 import { PlayerAction, PlaybackInfo, Speeds } from "player_controls.slint";
@@ -111,6 +112,23 @@ export component MiniWindow inherits Window {
     in property <bool> has-previous;
     in property <bool> has-next;
     private property <bool> presenting;
+    // Use this window's scale, including when dragged to a different display.
+    private property <{w: int, h: int}> pixels: {
+        w: round(self.width / 1phx), h: round(self.height / 1phx)
+    };
+    callback output-size(int, int);
+    function report-size() {
+        if self.presenting && self.pixels.w > 0 && self.pixels.h > 0 {
+            self.output-size(self.pixels.w, self.pixels.h);
+        }
+    }
+    changed pixels => {
+        if self.presenting { resize-delay.start(); resize-delay.restart(); }
+    }
+    resize-delay := Timer {
+        running: false; interval: 90ms;
+        triggered => { self.stop(); root.report-size(); }
+    }
     in property <PlaybackInfo> info;
     in property <string> error;
     in property <string> caption;
@@ -124,8 +142,14 @@ export component MiniWindow inherits Window {
     private property <int> last-sub: 1;
     private property <bool> wide: self.width >= 610px;
     forward-focus: keys;
-    public function activate() { self.presenting = true; self.popup = false; keys.focus(); self.wake(); }
-    public function deactivate() { self.presenting = false; self.popup = false; idle.stop(); }
+    public function activate() {
+        self.presenting = true; self.popup = false; keys.focus(); self.wake();
+        self.report-size();
+    }
+    public function deactivate() {
+        self.presenting = false; self.popup = false; idle.stop();
+        resize-delay.stop(); self.output-size(0, 0);
+    }
     function wake() { self.awake = true; idle.start(); idle.restart(); }
     function run(op:PlayerAction,v:float) {
         self.wake();
@@ -256,10 +280,14 @@ export component MiniWindow inherits Window {
                     }
                 }
             }
-            if root.popup: SpeedMenu {
-                x: parent.width - self.width - 4px; y: parent.height - 87px - self.height;
-                rate: root.info.rate;
-                choose(i) => { root.run(PlayerAction.speed,i); }
+            speed-menu := Motion {
+                open: root.popup; compact: true; interrupted: !root.presenting;
+                if speed-menu.present: SpeedMenu {
+                    x: parent.width - self.width - 4px; y: parent.height - 87px - self.height + speed-menu.travel;
+                    opacity: speed-menu.progress;
+                    rate: root.info.rate;
+                    choose(i) => { root.run(PlayerAction.speed,i); }
+                }
             }
         }
     }

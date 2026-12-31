@@ -1,9 +1,16 @@
+pub(crate) mod catalog;
+pub(crate) mod download;
 pub(crate) mod manage;
+mod thumbnails;
 use super::{AppWindow, Crumb, FolderData, Request, cards::Cards, picker::PickerState};
+use catalog::{Data, Scope};
 use local_video_library::locale::tr;
 use local_video_library::{
     config::AppPaths,
-    db::{Db, DisplaySettings, FeedQuery, PreviewSettings, QueueCounts, SavedLibraryRoot, Sort},
+    db::{
+        Db, DisplaySettings, FeedQuery, PreviewSettings, QueueCounts, SavedLibraryRoot, Sort,
+        VideoSettings,
+    },
     scanner::{
         media_tools::MediaTools,
         worker::{IndexEvent, IndexerController, Phase},
@@ -15,6 +22,7 @@ use std::{
     io,
     sync::mpsc::{Receiver, Sender},
 };
+use thumbnails::{Preview, Target};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const INDEX_ERROR: &str =
     "Индексация недоступна. Проверьте доступ к библиотеке и другие окна Frame.";
@@ -42,20 +50,36 @@ pub struct Library {
     paths: AppPaths,
     db: Db,
     previews: PreviewSettings,
+    video_settings: VideoSettings,
     pub display: DisplaySettings,
     root: Option<SavedLibraryRoot>,
     picker: PickerState,
     worker: Option<IndexerController>,
+    thumbnails: thumbnails::Reader,
     session: u64,
     view: u64,
     query: FeedQuery,
-    view_count: u32,
+    catalog: catalog::Reader,
     counts: QueueCounts,
     preparation: Preparation,
+    download: Option<download::Job>,
+    retry_download: bool,
     // Transient only. A changed mount point invalidates a running scanner,
     // even if removal and arrival are delivered in the same event batch.
     mount: Option<VolumeStatus>,
     problem: String,
+}
+
+impl Preview {
+    fn apply(self, w: &AppWindow, update: impl FnOnce(&Cards, u64, i64)) {
+        if !self.live() {
+            return;
+        }
+        match self.target {
+            Target::Catalog(view) => Cards::with(w, |m| update(m, view, self.id)),
+            Target::Following(serial) => Cards::with_following(w, |m| update(m, serial, self.id)),
+        }
+    }
 }
 
 impl Library {
@@ -66,7 +90,18 @@ impl Library {
         let paths = base.library(slot)?;
         let db = Db::open(&paths.db)?;
         let root = db.library_root()?;
+        let replies = tx.clone();
+        let catalog = catalog::Reader::start(move |scope, result| {
+            let _ = replies.send(Request::Catalog(scope, Box::new(result)));
+        })?;
+        let window = ui.clone();
+        let thumbnails = thumbnails::Reader::start(move |request, pixels| {
+            let _ = window.upgrade_in_event_loop(move |w| {
+                request.apply(&w, |cards, view, id| cards.preview(view, id, pixels));
+            });
+        })?;
         Ok(Self {
+            thumbnails,
             ui,
             tx,
             base,
@@ -74,13 +109,16 @@ impl Library {
             db,
             previews,
             display: registry.display_settings()?,
+            video_settings: registry.video_settings()?,
             root,
             picker: PickerState::default(),
             worker: None,
+            download: None,
+            retry_download: false,
             session: 0,
             view: 0,
             query: FeedQuery::default(),
-            view_count: 0,
+            catalog,
             counts: QueueCounts::default(),
             preparation: Preparation::Ready,
             mount: None,
@@ -90,6 +128,26 @@ impl Library {
 
     fn send(&self, apply: impl FnOnce(AppWindow) + Send + 'static) {
         let _ = self.ui.upgrade_in_event_loop(apply);
+    }
+
+    fn preview(&self, request: Preview) {
+        use std::sync::mpsc::TrySendError;
+        match self.thumbnails.submit(&self.paths, request) {
+            Ok(()) => {}
+            Err(TrySendError::Full(request)) => {
+                let window = self.ui.clone();
+                self.send(move |_| {
+                    slint::Timer::single_shot(std::time::Duration::from_millis(32), move || {
+                        if let Some(w) = window.upgrade() {
+                            request.apply(&w, Cards::retry_preview);
+                        }
+                    });
+                });
+            }
+            Err(TrySendError::Disconnected(request)) => {
+                self.send(move |w| request.apply(&w, |m, view, id| m.preview(view, id, None)));
+            }
+        }
     }
 
     fn publish_preview_settings(&self, failed: bool) {
@@ -149,7 +207,11 @@ impl Library {
     }
 
     fn start(&mut self) -> Result<()> {
+        if let Some(job) = &self.download {
+            job.stop();
+        }
         self.session += 1;
+        self.catalog.reset(&self.paths.db)?;
         self.preparation = Preparation::Scanning;
         // Invalidate queued page/preview replies from the previous library.
         self.view += 1;
@@ -308,60 +370,117 @@ impl Library {
     }
 
     fn load_view(&mut self, rewind: bool) -> Result<()> {
-        if self.preparation != Preparation::Ready {
+        if self.preparation == Preparation::Ready {
+            self.view += 1;
+            self.catalog.load(self.view, self.query.clone(), rewind)?;
+        }
+        Ok(())
+    }
+
+    fn catalog_result(&mut self, scope: Scope, result: catalog::Response) -> Result<()> {
+        let current = self.catalog.generation.clone();
+        if !current.accepts(scope) {
             return Ok(());
         }
-        let label = self.label();
-        let count = self.db.count_feed(&self.query)?;
-        self.view_count = count;
-        let mut crumbs = vec![(label, String::new())];
-        let folders = if let Some(dir) = self.query.rel_dir.as_deref() {
-            let mut path = String::new();
-            for component in dir.split('/').filter(|s| !s.is_empty()) {
-                if !path.is_empty() {
-                    path.push('/');
-                }
-                path.push_str(component);
-                crumbs.push((component.to_string(), path.clone()));
-            }
-            self.db.child_folders(dir, &self.query.search)?
-        } else {
-            Vec::new()
+        let Ok(data) = result else {
+            // A failed catalog read must not stop an unrelated video.
+            self.error();
+            return Ok(());
         };
-        self.view += 1;
-        let view = self.view;
-        // Child folders are disjoint and their counts already include the
-        // search filter. Use those counts without querying the disk again.
-        let matches = folders.iter().fold(count, |n, f| n.saturating_add(f.count));
-        self.send(move |w| {
-            w.set_view_count(matches.min(i32::MAX as u32) as i32);
-            w.set_crumbs(
-                crumbs
-                    .into_iter()
-                    .map(|(name, path)| Crumb {
-                        name: name.into(),
-                        path: path.into(),
-                    })
-                    .collect::<Vec<_>>()
-                    .as_slice()
-                    .into(),
-            );
-            w.set_folders(
-                folders
-                    .into_iter()
-                    .map(|f| FolderData {
-                        name: f.name.into(),
-                        count: f.count as i32,
-                    })
-                    .collect::<Vec<_>>()
-                    .as_slice()
-                    .into(),
-            );
-            Cards::with(&w, |m| m.reset(view, count));
-            if rewind {
-                w.invoke_rewind();
+        if matches!(&data, Data::Page(_, _, token) if token.strong_count() == 0) {
+            return Ok(());
+        }
+        if matches!(data, Data::Reload) {
+            return self.load_view(false);
+        }
+        let label = self.label();
+        let mut crumbs = vec![];
+        if matches!(data, Data::View { .. }) {
+            crumbs.push((label.clone(), String::new()));
+            if let Some(dir) = self.query.rel_dir.as_deref() {
+                let mut path = String::new();
+                for component in dir.split('/').filter(|s| !s.is_empty()) {
+                    if !path.is_empty() {
+                        path.push('/');
+                    }
+                    path.push_str(component);
+                    crumbs.push((component.to_string(), path.clone()));
+                }
             }
-            w.set_loading(false);
+        }
+        self.send(move |w| {
+            // A new filter or root can arrive while this callback waits for Slint.
+            if !current.accepts(scope) {
+                return;
+            }
+            match (scope, data) {
+                (
+                    Scope::Feed(view),
+                    Data::View {
+                        count,
+                        folders,
+                        rewind,
+                    },
+                ) => {
+                    let matches = folders.iter().fold(count, |n, f| n.saturating_add(f.count));
+                    w.set_view_count(matches.min(i32::MAX as u32) as i32);
+                    w.set_crumbs(
+                        crumbs
+                            .into_iter()
+                            .map(|(name, path)| Crumb {
+                                name: name.into(),
+                                path: path.into(),
+                            })
+                            .collect::<Vec<_>>()
+                            .as_slice()
+                            .into(),
+                    );
+                    w.set_folders(
+                        folders
+                            .into_iter()
+                            .map(|f| FolderData {
+                                name: f.name.into(),
+                                count: f.count as i32,
+                            })
+                            .collect::<Vec<_>>()
+                            .as_slice()
+                            .into(),
+                    );
+                    Cards::with(&w, |m| m.reset(view, count));
+                    if rewind {
+                        w.invoke_rewind();
+                    }
+                    w.set_loading(false);
+                }
+                (Scope::Feed(view), Data::Page(start, rows, token))
+                    if token.strong_count() != 0 =>
+                {
+                    Cards::with(&w, |m| m.insert(view, start, rows, &label))
+                }
+                (Scope::Queue(serial), Data::Page(start, rows, token))
+                    if token.strong_count() != 0 =>
+                {
+                    Cards::with_following(&w, |m| m.insert(serial, start, rows, &label))
+                }
+                (Scope::Feed(view), Data::Reordered(pages)) => {
+                    let pages = pages
+                        .into_iter()
+                        .filter_map(|(start, rows, token)| {
+                            (token.strong_count() != 0).then_some((start, rows))
+                        })
+                        .collect();
+                    Cards::with(&w, |m| m.reorder(view, pages, &label))
+                }
+                (Scope::Feed(_), Data::Changed(id)) => Cards::with(&w, |m| m.refresh(id)),
+                (Scope::Feed(view), Data::Refresh(Some(row))) => {
+                    Cards::with(&w, |m| m.update(view, row, &label))
+                }
+                (Scope::Feed(view), Data::Progress(Some(row))) => {
+                    let fraction = super::cards::progress(&row);
+                    Cards::with(&w, |m| m.set_progress(view, row.id, fraction))
+                }
+                _ => {}
+            }
         });
         Ok(())
     }
@@ -421,30 +540,12 @@ impl Library {
                 self.query = query;
                 self.load_view(true)?;
             }
-            Request::Page(view, start) if view == self.view => {
-                let label = self.label();
-                let rows = self.db.query_feed_page(
-                    &FeedQuery {
-                        offset: u32::try_from(start)?,
-                        limit: super::cards::PAGE as u32,
-                        ..self.query.clone()
-                    },
-                    self.view_count,
-                )?;
-                self.send(move |w| Cards::with(&w, |m| m.insert(view, start, rows, &label)));
+            Request::Page(view, start, token) if view == self.view && token.strong_count() != 0 => {
+                self.catalog
+                    .page(view, start, super::cards::PAGE as u32, token)?;
             }
             Request::Reorder(view, starts) if view == self.view => {
-                // A newly known duration can turn a recent item into a
-                // completed video, which also changes the size of the list.
-                if self.query.continuing && self.db.count_feed(&self.query)? != self.view_count {
-                    self.load_view(false)?;
-                } else {
-                    let label = self.label();
-                    let pages = self
-                        .db
-                        .reordered_pages(&self.query, self.view_count, &starts)?;
-                    self.send(move |w| Cards::with(&w, |m| m.reorder(view, pages, &label)));
-                }
+                self.catalog.reorder(view, starts)?;
             }
             Request::Prioritize(view, id) if view == self.view => {
                 if let Some(worker) = &self.worker {
@@ -452,18 +553,14 @@ impl Library {
                 }
             }
             Request::Refresh(view, id) if view == self.view => {
-                if let Some(row) = self.db.video_card(id)? {
-                    let label = self.label();
-                    self.send(move |w| Cards::with(&w, |m| m.update(view, row, &label)));
-                }
+                self.catalog.refresh(view, id)?;
             }
             Request::Preview(view, id, name) if view == self.view => {
-                let pixels = self
-                    .paths
-                    .preview_bytes(id, &name)
-                    .and_then(|bytes| Image::load_from_data(&bytes, Some("jpg")).ok())
-                    .and_then(|image| image.to_rgb8());
-                self.send(move |w| Cards::with(&w, |m| m.preview(view, id, pixels)));
+                self.preview(Preview {
+                    target: Target::Catalog(view),
+                    id,
+                    name,
+                });
             }
             Request::Index(session, event) if session == self.session => {
                 match event {
@@ -490,7 +587,7 @@ impl Library {
                             let view = self.view;
                             self.send(move |w| Cards::schedule_reorder(&w, view));
                         } else {
-                            self.send(move |w| Cards::with(&w, |m| m.refresh(id)));
+                            self.catalog.changed(self.view, id)?;
                         }
                     }
                     IndexEvent::Card(_) | IndexEvent::State => {}
@@ -502,6 +599,12 @@ impl Library {
                     }
                 }
                 self.status();
+            }
+            Request::Downloaded(finish) => self.finish_download(*finish),
+            Request::CancelDownload => {
+                if let Some(job) = &self.download {
+                    job.stop();
+                }
             }
             Request::Toggle => {
                 if let Some(worker) = &self.worker {
@@ -550,6 +653,8 @@ impl Library {
         use super::{PlayerAction, playback::Advance};
         let previous = playback.current_id();
         let session = self.session;
+        // A paused seek can finish after the progress timer has gone idle.
+        let frame_ready = matches!(msg, Some(Request::FrameReady));
         let advance = match msg {
             Some(Request::Play(id))
                 if !playback.visible() && self.preparation == Preparation::Ready =>
@@ -561,32 +666,102 @@ impl Library {
                 Advance::Stay
             }
             Some(Request::Note(event)) => playback.note(&self.db, &self.ui, event)?,
+            Some(Request::RemoveVot(session, token, playing, audio, subs)) => {
+                let card = token
+                    .split(':')
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .and_then(|id| {
+                        if playing {
+                            playback.catalog_anchor(id)
+                        } else {
+                            i64::try_from(id).ok()
+                        }
+                    })
+                    .and_then(|id| self.db.video_card(id).ok().flatten())
+                    .filter(|card| {
+                        session == self.session && (playing || token == card.file_token())
+                    });
+                if let (Some(card), Some(root)) = (card, self.root.clone()) {
+                    let link = self.db.video_source(card.id).ok().flatten();
+                    let base = self.base.data.clone();
+                    let tx = self.tx.clone();
+                    let task =
+                        std::thread::Builder::new()
+                            .name("vot-remove".into())
+                            .spawn(move || {
+                                let result = crate::translation::remove_cached(
+                                    &base, &root, &card, link, audio, subs,
+                                );
+                                let _ = tx.send(Request::VotRemoved(
+                                    session, card.id, audio, subs, result,
+                                ));
+                            });
+                    crate::translation::track_removal(task, &self.ui);
+                } else {
+                    self.send(|w| {
+                        w.invoke_notice(
+                            tr(
+                                "Видео изменилось. Обновите список.",
+                                "Video changed. Refresh the list.",
+                            )
+                            .into(),
+                        )
+                    });
+                }
+                Advance::Stay
+            }
+            Some(Request::VotRemoved(session, id, audio, subs, result)) => {
+                if session == self.session {
+                    let msg = match result {
+                        Ok(count) => {
+                            playback.remove_vot(id, audio, subs);
+                            if count == 0 {
+                                tr("Сохранённых дорожек VOT нет.", "No saved VOT tracks.")
+                            } else {
+                                tr("Дорожки VOT удалены.", "VOT tracks removed.")
+                            }
+                        }
+                        Err(error) => error,
+                    };
+                    self.send(move |w| w.invoke_notice(msg.into()));
+                }
+                Advance::Stay
+            }
             Some(Request::Translation(event)) => {
-                playback.translate(event, self.root.as_ref(), &self.ui, self.tx.clone());
+                playback.translate(
+                    event,
+                    &self.db,
+                    self.root.as_ref(),
+                    &self.ui,
+                    self.tx.clone(),
+                );
                 Advance::Stay
             }
             Some(Request::PlayFollowing(serial, id)) => {
                 playback.choose_following(&self.db, serial, id)?
             }
-            Some(Request::FollowingPage(serial, start)) => {
-                if let Some(anchor) = playback.catalog_anchor(serial) {
-                    let label = self.label();
-                    let rows = self.db.following_page(anchor, start, super::cards::PAGE)?;
-                    self.send(move |w| {
-                        Cards::with_following(&w, |m| m.insert(serial, start, rows, &label))
-                    });
+            Some(Request::Catalog(scope, result)) => {
+                if !matches!(scope, Scope::Queue(serial) if playback.catalog_anchor(serial).is_none())
+                {
+                    self.catalog_result(scope, *result)?;
+                }
+                Advance::Stay
+            }
+            Some(Request::FollowingPage(serial, start, token)) => {
+                if token.strong_count() != 0
+                    && let Some(page) = playback.queue_query(serial, start)
+                {
+                    self.catalog.queue(serial, page, token)?;
                 }
                 Advance::Stay
             }
             Some(Request::FollowingPreview(serial, id, name)) => {
                 if playback.catalog_anchor(serial).is_some() {
-                    let pixels = self
-                        .paths
-                        .preview_bytes(id, &name)
-                        .and_then(|bytes| Image::load_from_data(&bytes, Some("jpg")).ok())
-                        .and_then(|image| image.to_rgb8());
-                    self.send(move |w| {
-                        Cards::with_following(&w, |m| m.preview(serial, id, pixels))
+                    self.preview(Preview {
+                        target: Target::Following(serial),
+                        id,
+                        name,
                     });
                 }
                 Advance::Stay
@@ -597,6 +772,47 @@ impl Library {
                 value,
             )) => {
                 playback.configure(&self.ui, op, value);
+                Advance::Stay
+            }
+            Some(Request::Viewport(w, h)) => {
+                playback.set_viewport(w, h);
+                Advance::Stay
+            }
+            Some(Request::Control(op @ (PlayerAction::Quality | PlayerAction::Sharpen), value)) => {
+                let mut next = self.video_settings;
+                match op {
+                    PlayerAction::Quality if (0.0..=7.).contains(&value) => {
+                        next.quality = value as i32
+                    }
+                    PlayerAction::Sharpen => next.sharpen = value > 0.,
+                    _ => {}
+                }
+                if next != self.video_settings {
+                    self.video_settings = next;
+                    playback.set_video_settings(next, &self.ui);
+                    if Db::open(&self.base.db)
+                        .and_then(|db| db.save_video_settings(next))
+                        .is_err()
+                    {
+                        self.send(|w| {
+                            w.invoke_notice(
+                                tr(
+                                    "Не удалось сохранить настройки видео",
+                                    "Could not save video settings",
+                                )
+                                .into(),
+                            )
+                        });
+                    }
+                }
+                Advance::Stay
+            }
+            Some(Request::CompactOutput(compact)) => {
+                playback.set_compact_output(compact);
+                Advance::Stay
+            }
+            Some(Request::PipOutput(pixels)) => {
+                playback.set_pip_output(pixels);
                 Advance::Stay
             }
             Some(Request::Backdrop(needed)) => {
@@ -616,15 +832,17 @@ impl Library {
                 self.handle(Request::Browse(-3))?;
                 Advance::Stay
             }
+            Some(Request::FrameReady) | None => Advance::Stay,
             Some(other) => {
                 self.handle(other)?;
                 Advance::Stay
             }
-            None => Advance::Stay,
         };
         let advance = match advance {
             Advance::Stay
-                if playback.ticking() || playback.timer_wait().is_some_and(|d| d.is_zero()) =>
+                if frame_ready
+                    || playback.ticking()
+                    || playback.timer_wait().is_some_and(|d| d.is_zero()) =>
             {
                 playback.tick(&self.db, &self.ui)?
             }
@@ -653,11 +871,7 @@ impl Library {
     }
 
     fn refresh_progress(&self, id: i64) -> Result<()> {
-        if let Some(row) = self.db.video_card(id)? {
-            let view = self.view;
-            let fraction = super::cards::progress(&row);
-            self.send(move |w| Cards::with(&w, |m| m.set_progress(view, id, fraction)));
-        }
+        self.catalog.progress(self.view, id)?;
         Ok(())
     }
 
@@ -688,18 +902,24 @@ impl Library {
 
     pub fn run(mut self, rx: Receiver<Request>) {
         use std::{sync::mpsc::RecvTimeoutError, time::Duration};
-        let mut playback = super::playback::Playback::default();
+        let mut playback = super::playback::Playback::new(self.tx.clone());
+        playback.set_video_settings(self.video_settings, &self.ui);
         let mut hover: Option<super::hover::Hover> = None;
         self.publish_preview_settings(false);
         if self.start().is_err() {
             self.error();
         }
         loop {
-            let wait = if playback.ticking() || hover.is_some() {
-                Some(Duration::from_millis(if hover.is_some() { 64 } else { 12 }))
-            } else {
-                playback.timer_wait()
-            };
+            // FrameReady drives video. Keep the clock and end/error checks
+            // alive when VLC is buffering or the stream has a low frame rate.
+            let wait = [
+                hover.as_ref().map(|_| Duration::from_millis(64)),
+                playback.state_wait(),
+                playback.timer_wait(),
+            ]
+            .into_iter()
+            .flatten()
+            .min();
             let msg = if let Some(wait) = wait {
                 match rx.recv_timeout(wait) {
                     Ok(msg) => Some(msg),
@@ -715,7 +935,7 @@ impl Library {
             // or handing the disk back to the background indexer.
             if let Some(h) = &mut hover {
                 match msg {
-                    Some(Request::HoverSeek(id, fraction)) => h.seek(id, fraction),
+                    Some(Request::HoverSeek(id, fraction, serial)) => h.seek(id, fraction, serial),
                     Some(Request::HoverToggle(id, control)) => h.toggle(id, control),
                     _ => {}
                 }
@@ -802,6 +1022,9 @@ impl Library {
             }
         }
         self.worker.take();
+        if let Some(job) = self.download.take() {
+            job.shutdown();
+        }
     }
 }
 
@@ -835,6 +1058,16 @@ mod tests {
             history: false,
         };
         library.handle(Request::PreviewSettings(settings)).unwrap();
+        assert_eq!(library.video_settings, VideoSettings::default());
+        let mut playback = crate::playback::Playback::new(tx.clone());
+        for (action, value) in [
+            (crate::PlayerAction::Quality, 3.),
+            (crate::PlayerAction::Sharpen, 1.),
+        ] {
+            library
+                .dispatch(&mut playback, Some(Request::Control(action, value)), None)
+                .unwrap();
+        }
         let mut root = volume::save_root(tmp.path()).unwrap();
         library.db.save_library_root(&root).unwrap();
         root.relative_root = "other".into();
@@ -845,6 +1078,13 @@ mod tests {
         let reloaded = Library::open(base.clone(), tx, Weak::default()).unwrap();
         assert_ne!(reloaded.paths.db, base.db);
         assert_eq!(reloaded.previews, settings);
+        assert_eq!(
+            reloaded.video_settings,
+            VideoSettings {
+                quality: 3,
+                sharpen: true
+            }
+        );
         assert_eq!(reloaded.display, display);
         let registry = Db::open(&base.db).unwrap();
         assert!(

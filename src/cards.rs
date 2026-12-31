@@ -7,8 +7,8 @@ use slint::{
 };
 use std::{
     cell::{Cell, RefCell},
-    collections::{HashMap, HashSet, VecDeque},
-    sync::mpsc::Sender,
+    collections::{HashMap, VecDeque},
+    sync::{Arc, mpsc::Sender},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -71,7 +71,9 @@ fn following_detail(path: &str, added_at: i64, now: i64) -> String {
 
 struct Tile {
     id: i64,
-    image_name: Option<String>,
+    // Only the tile owns this name. Evicting or replacing it cancels any
+    // pending decode, even when the new tile has the same id and filename.
+    image_name: Option<Arc<str>>,
     requested: bool,
     last_use: u64,
     bytes: usize,
@@ -93,7 +95,7 @@ impl Tile {
         let file_token = card.file_token().into();
         Self {
             id: card.id,
-            image_name: card.thumb_path,
+            image_name: card.thumb_path.map(Arc::from),
             requested: false,
             last_use: 0,
             bytes: 0,
@@ -130,6 +132,10 @@ impl Tile {
 
 struct Page {
     start: usize,
+    // Both loading and completed pages share the same LRU. A request
+    // holds only a weak token, including when a page number is reused.
+    token: Arc<()>,
+    requested: Option<[bool; PAGE]>,
     tiles: Vec<Tile>,
 }
 
@@ -143,7 +149,6 @@ pub struct Cards {
     len: Cell<usize>,
     clock: Cell<u64>,
     pages: RefCell<VecDeque<Page>>,
-    pending: RefCell<HashSet<usize>>,
     reorder_scheduled: Cell<bool>,
 }
 
@@ -157,7 +162,6 @@ impl Cards {
             len: Cell::new(0),
             clock: Cell::new(0),
             pages: RefCell::default(),
-            pending: RefCell::default(),
             reorder_scheduled: Cell::new(false),
         }
     }
@@ -170,7 +174,7 @@ impl Cards {
     }
 
     pub fn with_following(window: &AppWindow, f: impl FnOnce(&Self)) {
-        if let Some(cards) = window.get_following().as_any().downcast_ref::<Self>() {
+        if let Some(cards) = window.get_queue().as_any().downcast_ref::<Self>() {
             f(cards);
         }
     }
@@ -191,7 +195,6 @@ impl Cards {
         self.view.set(view);
         self.len.set(count as usize);
         self.pages.borrow_mut().clear();
-        self.pending.borrow_mut().clear();
         self.reorder_scheduled.set(false);
         self.notify.reset();
     }
@@ -209,9 +212,12 @@ impl Cards {
                 Self::with(&w, |cards| {
                     if cards.view.get() == view {
                         cards.reorder_scheduled.set(false);
-                        let mut starts: Vec<_> =
-                            cards.pages.borrow().iter().map(|p| p.start).collect();
-                        starts.extend(cards.pending.borrow().iter().copied());
+                        let starts = cards
+                            .pages
+                            .borrow()
+                            .iter()
+                            .map(|p| (p.start, Arc::downgrade(&p.token)))
+                            .collect();
                         let _ = cards.tx.send(Request::Reorder(view, starts));
                     }
                 });
@@ -239,7 +245,7 @@ impl Cards {
             };
             for (i, card) in records.into_iter().enumerate() {
                 if let Some((index, tile)) = old.remove(&card.id)
-                    && tile.image_name == card.thumb_path
+                    && tile.image_name.as_deref() == card.thumb_path.as_deref()
                     && tile.data.failed == (card.status == "failed")
                 {
                     if index != start + i {
@@ -269,24 +275,29 @@ impl Cards {
     }
 
     pub fn insert(&self, view: u64, start: usize, records: Vec<VideoCard>, root: &str) {
-        if view != self.view.get() || !self.pending.borrow_mut().remove(&start) {
+        if view != self.view.get() {
             return;
         }
+        let mut pages = self.pages.borrow_mut();
+        let Some(page) = pages.iter_mut().find(|p| p.start == start) else {
+            return;
+        };
+        let Some(requested) = page.requested.take() else {
+            return;
+        };
         let following_at = self.following_at();
-        let tiles: Vec<_> = records
+        page.tiles = records
             .into_iter()
+            .take(PAGE.min(self.len.get().saturating_sub(start)))
             .map(|c| Tile::new(c, root, following_at))
             .collect();
-        let end = (start + tiles.len()).min(self.len.get());
-        {
-            let mut pages = self.pages.borrow_mut();
-            if pages.len() == CACHE_PAGES {
-                pages.pop_back();
+        let count = page.tiles.len();
+        drop(pages);
+        // Slint only needs to refresh rows it actually read as placeholders.
+        for (i, pending) in requested.into_iter().take(count).enumerate() {
+            if pending {
+                self.notify.row_changed(start + i);
             }
-            pages.push_front(Page { start, tiles });
-        }
-        for i in start..end {
-            self.notify.row_changed(i);
         }
     }
 
@@ -322,6 +333,14 @@ impl Cards {
         let id = card.id;
         let mut tile = Tile::new(card, root, self.following_at());
         if let Some(i) = self.find(id, |t| std::mem::swap(t, &mut tile)) {
+            self.notify.row_changed(i);
+        }
+    }
+
+    pub fn retry_preview(&self, view: u64, id: i64) {
+        if view == self.view.get()
+            && let Some(i) = self.find(id, |tile| tile.requested = false)
+        {
             self.notify.row_changed(i);
         }
     }
@@ -401,6 +420,10 @@ impl Model for Cards {
         let mut pages = self.pages.borrow_mut();
         if let Some(pos) = pages.iter().position(|p| p.start == start) {
             pages.make_contiguous()[..=pos].rotate_right(1);
+            if let Some(requested) = &mut pages[0].requested {
+                requested[index - start] = true;
+                return Some(VideoData::default());
+            }
             if let Some(tile) = pages[0].tiles.get_mut(index - start) {
                 if !self.following && std::mem::take(&mut tile.pending) {
                     let _ = self.tx.send(Request::Prioritize(self.view.get(), tile.id));
@@ -411,19 +434,36 @@ impl Model for Cards {
                     if !tile.requested {
                         tile.requested = true;
                         let _ = self.tx.send(if self.following {
-                            Request::FollowingPreview(self.view.get(), tile.id, name.clone())
+                            Request::FollowingPreview(
+                                self.view.get(),
+                                tile.id,
+                                Arc::downgrade(name),
+                            )
                         } else {
-                            Request::Preview(self.view.get(), tile.id, name.clone())
+                            Request::Preview(self.view.get(), tile.id, Arc::downgrade(name))
                         });
                     }
                 }
                 return Some(tile.data.clone());
             }
-        } else if self.pending.borrow_mut().insert(start) {
+        } else {
+            if pages.len() == CACHE_PAGES {
+                pages.pop_back();
+            }
+            let mut requested = [false; PAGE];
+            requested[index - start] = true;
+            let token = Arc::new(());
+            let ticket = Arc::downgrade(&token);
+            pages.push_front(Page {
+                start,
+                token,
+                requested: Some(requested),
+                tiles: Vec::new(),
+            });
             let _ = self.tx.send(if self.following {
-                Request::FollowingPage(self.view.get(), start)
+                Request::FollowingPage(self.view.get(), start, ticket)
             } else {
-                Request::Page(self.view.get(), start)
+                Request::Page(self.view.get(), start, ticket)
             });
         }
         Some(VideoData::default())
@@ -457,7 +497,7 @@ mod tests {
         cards.reset(3, PAGE as u32 + 1);
         for start in [0, PAGE] {
             cards.row_data(start);
-            assert!(matches!(rx.try_recv(),Ok(Request::Page(3,n)) if n == start));
+            assert!(matches!(rx.try_recv(),Ok(Request::Page(3, n, _)) if n == start));
             let rows = db
                 .query_feed(&FeedQuery {
                     offset: start as u32,
@@ -484,7 +524,7 @@ mod tests {
         let stale = db.reordered_pages(&query, PAGE as u32 + 1, &[0]).unwrap();
         cards.reorder(3, stale, "");
         assert!(cards.row_data(0).unwrap().key.is_empty());
-        assert!(matches!(rx.try_recv(), Ok(Request::Page(4, 0))));
+        assert!(matches!(rx.try_recv(), Ok(Request::Page(4, 0, _))));
     }
 
     #[test]
@@ -510,7 +550,7 @@ mod tests {
         cards.choose(next);
         assert!(rx.try_recv().is_err());
         assert_eq!(cards.row_data(0).unwrap().key, "");
-        assert!(matches!(rx.try_recv(), Ok(Request::FollowingPage(8, 0))));
+        assert!(matches!(rx.try_recv(), Ok(Request::FollowingPage(8, 0, _))));
         cards.insert(8, 0, db.following_page(first, 0, PAGE).unwrap(), "Кино");
         let tile = cards.row_data(0).unwrap();
         assert_eq!(tile.folder, "Кино");
@@ -537,7 +577,7 @@ mod tests {
         let cards = Cards::new(tx);
         cards.reset(1, 8);
         cards.row_data(0);
-        assert!(matches!(rx.try_recv(), Ok(Request::Page(1, 0))));
+        assert!(matches!(rx.try_recv(), Ok(Request::Page(1, 0, _))));
         cards.insert(1, 0, db.query_feed(&FeedQuery::default()).unwrap(), "");
         for i in 0..8 {
             cards.row_data(i);
@@ -574,7 +614,7 @@ mod tests {
         let cards = Cards::new(tx);
         cards.reset(3, 2);
         cards.row_data(0);
-        assert!(matches!(rx.try_recv(), Ok(Request::Page(3, 0))));
+        assert!(matches!(rx.try_recv(), Ok(Request::Page(3, 0, _))));
         cards.insert(3, 0, db.query_feed(&FeedQuery::default()).unwrap(), "disk");
         let job = db.next_pending_job().unwrap().unwrap();
         db.finish_job(&job, 90_000, "1.jpg").unwrap();
@@ -590,7 +630,17 @@ mod tests {
         assert_eq!(row.folder, "disk");
         assert_eq!(row.duration, "00:01:30");
         assert!((row.fraction - 1. / 3.).abs() < 1e-5);
-        assert!(matches!(rx.try_recv(),Ok(Request::Preview(3,1,name)) if name=="1.jpg"));
+        let Ok(Request::Preview(3, 1, old)) = rx.try_recv() else {
+            panic!()
+        };
+        assert_eq!(old.upgrade().as_deref(), Some("1.jpg"));
+        cards.update(3, db.video_card(first).unwrap().unwrap(), "disk");
+        assert!(old.upgrade().is_none());
+        cards.row_data(1);
+        assert!(matches!(rx.try_recv(), Ok(Request::Preview(3, 1, _))));
+        cards.retry_preview(3, first);
+        cards.row_data(1);
+        assert!(matches!(rx.try_recv(), Ok(Request::Preview(3, 1, _))));
         cards.preview(2, first, Some(Pixels::new(1, 1)));
         assert!(!cards.row_data(1).unwrap().ready);
         assert_eq!(cards.row_data(1).unwrap().palette.surface.alpha(), 0);
@@ -619,6 +669,47 @@ mod tests {
     }
 
     #[test]
+    fn model_is_lazy_cancels_pending_pages_and_reissues_evicted_offsets() {
+        use local_video_library::db::{Db, FeedQuery};
+        let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+        db.upsert_scanned_file("clip.mp4", 1, 1).unwrap();
+        for following in [false, true] {
+            let (tx, rx) = channel();
+            let cards = if following {
+                Cards::following(tx)
+            } else {
+                Cards::new(tx)
+            };
+            cards.reset(5, 5000);
+            let request = |index: usize| {
+                assert!(cards.row_data(index).unwrap().key.is_empty());
+                match rx.try_recv().unwrap() {
+                    Request::Page(5, start, token) if !following && start == index => token,
+                    Request::FollowingPage(5, start, token) if following && start == index => token,
+                    _ => panic!("missing catalog page"),
+                }
+            };
+            let tickets: Vec<_> = (0..5000).step_by(PAGE).map(request).collect();
+            assert_eq!(cards.pages.borrow().len(), CACHE_PAGES);
+            assert_eq!(
+                tickets.iter().filter(|t| t.strong_count() != 0).count(),
+                CACHE_PAGES
+            );
+            assert_eq!(tickets[0].strong_count(), 0);
+            // Going back to offset 0 must not bring its old request back to life.
+            let retry = request(0);
+            assert!(!retry.ptr_eq(&tickets[0]));
+            assert_eq!(tickets[0].strong_count(), 0);
+            cards.row_data(0);
+            assert!(rx.try_recv().is_err());
+            cards.insert(5, 0, db.query_feed(&FeedQuery::default()).unwrap(), "");
+            assert_eq!(cards.row_data(0).unwrap().title, "clip");
+            cards.reset(6, 0);
+            assert_eq!(retry.strong_count(), 0);
+        }
+    }
+
+    #[test]
     fn model_is_lazy_bounded_and_ignores_stale_pages() {
         let (tx, rx) = channel();
         let cards = Cards::new(tx);
@@ -627,13 +718,13 @@ mod tests {
         for start in [0, 100, 200, 300] {
             cards.row_data(start + 5);
             cards.row_data(start + 90);
-            assert!(matches!(rx.try_recv(),Ok(Request::Page(5,s)) if s==start));
+            assert!(matches!(rx.try_recv(),Ok(Request::Page(5, s, _)) if s==start));
             assert!(rx.try_recv().is_err());
             cards.insert(5, start, vec![], "root");
         }
         assert_eq!(cards.pages.borrow().len(), 3);
         cards.row_data(0);
-        assert!(matches!(rx.try_recv(), Ok(Request::Page(5, 0))));
+        assert!(matches!(rx.try_recv(), Ok(Request::Page(5, 0, _))));
         cards.reset(6, 1);
         cards.insert(5, 0, vec![], "root");
         assert!(cards.pages.borrow().is_empty());

@@ -1,14 +1,18 @@
-import { TimedNote, NoteAction } from "notes.slint";
-export { TimedNote, NoteAction }
+import { Motion } from "motion.slint";
+import { TimedNote, NoteAction, NoteDraft, NoteTools, NoteSelection } from "notes.slint";
+export { TimedNote, NoteAction, NoteDraft, NoteTools, NoteSelection }
 import { MiniWindow } from "mini_player.slint";
+import { PlayerCard } from "player_card.slint";
+import { PlayerShortcuts } from "player_keys.slint";
 export { MiniWindow }
 import { IndexStatus, ScanCenter } from "index_status.slint";
-import { FileAction, FileDialog, CardMenu } from "file_actions.slint";
+import { FileAction, FileDialog, CardMenu, TransferPanel } from "file_actions.slint";
 export { FileAction }
-import { Theme, Sections, IconAction, Action } from "common.slint";
+import { Theme, Sections, IconAction, Action, ScanRing } from "common.slint";
 import { WindowControls } from "window_controls.slint";
 import { UpdatePanel, UpdateStatus } from "updates.slint";
 export { UpdateStatus }
+import { VotRemoval } from "translation.slint";
 import { PreviewSettingsPanel } from "preview_settings.slint";
 import { PlayerAction, PlayerView, PlaybackOptions, PlaybackInfo, Cue } from "player_view.slint";
 export { PlayerAction, PlaybackOptions, PlaybackInfo, Cue }
@@ -18,6 +22,7 @@ export { VideoData, CardPalette, FolderData, Crumb, PreviewTracks, PreviewContro
 
 // Only a transition requested by the player may be undone by the player.
 enum VideoDisplay { inherit-window, embedded, owns-screen }
+enum Presentation { player, card, pip }
 export enum SortOrder { date, title, shortest, longest }
 
 export component AppWindow inherits Window {
@@ -50,6 +55,8 @@ export component AppWindow inherits Window {
     in property <float> progress;
     in property <string> problem;
     in property <bool> loading: true;
+    in property <bool> opening-library;
+    in property <bool> open-failed;
     in-out property <int> language;
     in-out property <int> theme-mode <=> Theme.mode;
     in-out property <bool> show-paths <=> Theme.show-paths;
@@ -58,12 +65,15 @@ export component AppWindow inherits Window {
     in property <string> new-version;
     in property <UpdateStatus> update-status;
     in property <bool> checking-updates;
-    out property <bool> updates-open;
+    private property <bool> settings-open;
+    private property <bool> updates-page;
+    out property <bool> updates-open: settings-open && updates-page;
+    out property <bool> preview-settings-open: settings-open && !updates-page;
     callback check-updates();
     callback install-update();
     in property <bool> installing;
     in property <int> update-progress;
-    public function show-update-result() { self.preview-settings-open = false; self.updates-open = true; }
+    public function show-update-result() { self.updates-page = true; self.settings-open = true; }
     in property <[string]> choices;
     in property <string> location;
     in property <string> choose-error;
@@ -92,7 +102,7 @@ export component AppWindow inherits Window {
     private property <bool> nested: section == 1 && directory != "";
     private property <bool> warning: offline || problem != "";
     changed warning => { if root.warning { root.sorting = false; } }
-    changed loading => { if root.loading && !root.watching { root.sorting = false; root.preview-settings-open = false; if !root.installing { root.updates-open = false; } surface.focus(); } }
+    changed loading => { if root.loading && !root.watching { root.sorting = false; if !root.installing { root.settings-open = false; } surface.focus(); } }
     private property <length> margin: self.width >= 1000px ? 34px : 24px;
     private property <length> body-width: self.width - 2*margin;
     callback query(int, string, string, SortOrder);
@@ -101,9 +111,11 @@ export component AppWindow inherits Window {
     callback check-volume();
     callback rescan();
     callback hover-video(string);
-    callback hover-seek(string, float);
+    callback hover-seek(string, float, int);
     callback hover-toggle(string, PreviewControl);
     in property <PreviewTracks> hover-tracks;
+    callback share-card-selected(string, string);
+    callback share-card-cleared();
     callback share-card(string, length, length);
     in property <string> catalog-token;
     private property <string> card-path;
@@ -111,8 +123,37 @@ export component AppWindow inherits Window {
     private property <string> card-token;
     private property <bool> folder-menu;
     out property <FileAction> file-dialog: FileAction.idle;
+    private property <FileAction> displayed-action;
     out property <bool> file-busy;
-    private property <bool> managing: file-dialog != FileAction.idle;
+    in property <bool> download-install;
+    in property <string> download-label;
+    in property <int> download-percent: -1;
+    out property <bool> download-active;
+    out property <bool> download-open;
+    private property <bool> cancelling;
+    callback cancel-download();
+    function show-download() {
+        surface.focus();
+        self.displayed-action = FileAction.idle;
+        self.download-open = true;
+    }
+    public function download-started() {
+        self.download-active = true;
+        self.cancelling = false;
+        self.show-download();
+    }
+    function hide-download() {
+        self.download-open = false;
+        if self.file-dialog == FileAction.download { self.file-result("",false); }
+    }
+    public function download-finished(message:string, failed:bool) {
+        self.download-active = false;
+        self.download-open = false;
+        if self.file-dialog == FileAction.download {
+            self.file-result(message,failed);
+        } else { self.notice(message); }
+    }
+    private property <bool> managing: file-dialog != FileAction.idle || download-open;
     private property <string> file-target;
     private property <string> file-error;
     in property <[string]> destinations;
@@ -149,40 +190,42 @@ export component AppWindow inherits Window {
         if self.file-busy { return; }
         self.file-busy = true;
         self.file-error = "";
-        self.manage(op, self.card-token, op == FileAction.create ? self.destination : self.file-target, value);
+        self.manage(op, self.card-token, op == FileAction.create || op == FileAction.download || op == FileAction.install-download ? self.destination : self.file-target, value);
     }
     function open-action(op:FileAction) {
         surface.focus();
         self.file-error = "";
         self.library-message = "";
-        self.file-target = op == FileAction.create ? self.directory : self.card-path;
+        self.file-target = op == FileAction.download ? (self.section == 1 ? self.directory : "") : op == FileAction.create ? self.directory : self.card-path;
         self.dismiss-card-menu();
         if op == FileAction.copy-path { self.submit-file(op,""); return; }
+        self.displayed-action = op;
         self.file-dialog = op;
-        if op == FileAction.create || self.folder-menu {
+        if op == FileAction.create || op == FileAction.download || self.folder-menu {
             self.card-token = "";
             self.submit-file(FileAction.prepare, "");
         } else if op == FileAction.move-file { self.submit-file(FileAction.browse, ""); }
     }
     changed catalog-token => {
+        self.remove-token = "";
         if self.managing || self.file-busy { self.file-result("",false); }
     }
     private property <length> card-x;
     private property <length> card-y;
     private property <bool> allow-card-menu: ready && !managing && !file-busy && library-focused && !self.minimized && !watching &&
-        !choosing && !updates-open && !sorting && !preview-settings-open;
-    changed allow-card-menu => { if !allow-card-menu { card-path = ""; } }
-    public function dismiss-card-menu() { card-path = ""; }
+        !choosing && !settings-open && !sorting;
+    changed allow-card-menu => { if !allow-card-menu { self.dismiss-card-menu(); } }
+    public function dismiss-card-menu() { card-path = ""; self.share-card-cleared(); }
     callback save-preview-settings(bool, bool);
     in property <bool> preview-autoplay;
     in property <bool> library-focused: true;
     in property <bool> preview-history;
     in property <bool> preview-settings-error;
-    out property <bool> preview-settings-open;
     in property <string> hover-id;
     in property <image> hover-image;
     in property <float> hover-duration;
     in property <float> hover-elapsed;
+    in property <int> hover-seek-ack;
     callback play(string);
     callback control(PlayerAction,float);
     callback backdrop-needed(bool);
@@ -199,7 +242,9 @@ export component AppWindow inherits Window {
     in property <bool> has-frame;
     in property <bool> has-next;
     in property <bool> has-previous;
-    in property <[VideoData]> following;
+    in property <[VideoData]> queue;
+    in property <int> queue-index: -1;
+    in property <string> player-key;
     callback play-following(string);
     in property <[Cue]> chapters;
     in property <int> preview-revision;
@@ -213,7 +258,7 @@ export component AppWindow inherits Window {
     in property <string> notes-error;
     in property <bool> notes-busy;
     in property <int> notes-revision;
-    callback note(NoteAction, string, string);
+    callback note(NoteAction, string, NoteDraft);
     callback share();
     in property <[string]> sources;
     in property <string> translation-status;
@@ -224,9 +269,34 @@ export component AppWindow inherits Window {
     out property <bool> taking-notes: player.taking-notes;
     public function close-notes() { player.close-notes(); }
     out property <bool> translating: player.translating;
+    out property <bool> exporting: player.exporting;
+    in property <string> export-folder;
+    in property <string> folder-error;
+    callback choose-export-folder(bool);
+    callback export-audio(int,int);
+    private property <string> remove-token;
+    private property <bool> remove-playing;
+    private property <string> remove-session;
+    callback remove-vot(string,string,bool,bool,bool);
+    function show-removal(playing:bool) {
+        self.remove-playing = playing;
+        self.remove-session = self.catalog-token;
+        self.remove-token = playing ? self.media-token : self.card-token;
+        self.dismiss-card-menu();
+    }
     out property <bool> refining: player.refining;
     callback inspect-captions();
     callback translate-captions(int,string,string);
+    in property <[string]> disk-tracks;
+    in property <bool> disk-saved;
+    in property <bool> disk-pending;
+    in property <bool> disk-busy;
+    in property <string> disk-status;
+    callback forget-disk();
+    callback clean-disk(string,bool);
+    callback translate-disk(int,string,string,int,string,bool);
+    in property <string> vot-link;
+    callback translate-link(string,string,string,int);
     callback cancel-translation();
     public function translation-done() { player.finish-translation(); }
     private property <string> library-message;
@@ -239,11 +309,32 @@ export component AppWindow inherits Window {
         triggered => { self.stop(); root.library-message = ""; }
     }
     in-out property <bool> in-player;
-    in-out property <bool> pip;
-    private property <bool> watching: in-player && !pip;
+    private property <Presentation> presentation;
+    out property <bool> pip: presentation == Presentation.pip;
+    out property <bool> docked: in-player && presentation == Presentation.card;
+    out property <bool> watching: in-player && presentation == Presentation.player;
+    private property <bool> return-fullscreen;
+    // Both endpoints follow the window size. Keep the queue's actual position
+    // until the picture leaves it, including when restoring an expanded card.
+    private property <float> dock-progress;
+    animate dock-progress {
+        duration: root.in-player && !root.pip && root.has-frame && root.player-error == "" ? 240ms : 0ms;
+        easing: cubic-bezier(0.32, 0, 0.2, 1);
+    }
+    private property <bool> moving: docked ? dock-progress < 1 : watching && dock-progress > 0;
+    private property <bool> library-visible: !watching || moving;
     private property <VideoDisplay> display-mode;
-    out property <bool> video-fullscreen: watching && self.full-screen && display-mode != VideoDisplay.embedded;
+    out property <bool> video-fullscreen: watching && ((self.full-screen && display-mode != VideoDisplay.embedded)
+        || (moving && display-mode == VideoDisplay.owns-screen));
     callback native-fullscreen(bool);
+    // AppKit displays a snapshot while switching Spaces. Finish the live
+    // picture transition first, even if its direction changed mid-flight.
+    changed moving => {
+        if !self.moving && self.display-mode == VideoDisplay.owns-screen {
+            if self.docked { self.set-video-fullscreen(false); }
+            else if self.watching && !self.full-screen { self.native-fullscreen(true); }
+        }
+    }
     changed full-screen => {
         if !self.full-screen { self.display-mode = VideoDisplay.inherit-window; }
     }
@@ -251,7 +342,7 @@ export component AppWindow inherits Window {
         if enter {
             if !self.full-screen {
                 self.display-mode = VideoDisplay.owns-screen;
-                self.native-fullscreen(true);
+                if !self.moving { self.native-fullscreen(true); }
             } else if self.display-mode == VideoDisplay.embedded {
                 self.display-mode = VideoDisplay.inherit-window;
             }
@@ -261,14 +352,40 @@ export component AppWindow inherits Window {
         }
     }
     callback sync-mini();
-    public function detach() { self.set-video-fullscreen(false); player.deactivate(); root.pip = true; surface.focus(); }
-    public function attach() { root.pip = false; if root.in-player { player.activate(); } }
-    public function show-player() { root.in-player = true; if !root.pip { player.activate(); } }
+    function present-in-library(mode: Presentation) {
+        self.return-fullscreen = mode == Presentation.card && self.video-fullscreen;
+        player.deactivate();
+        self.presentation = mode;
+        self.dock-progress = self.docked ? 1 : 0;
+        if !self.moving { self.set-video-fullscreen(false); }
+        surface.focus();
+    }
+    public function detach() { self.present-in-library(Presentation.pip); }
+    public function dock() {
+        if self.docked { return; }
+        self.present-in-library(Presentation.card);
+    }
+    public function attach() {
+        // A fullscreen library already owns its Space. Otherwise the player
+        // must reacquire fullscreen so the next exit also releases it.
+        self.presentation = Presentation.player;
+        self.dock-progress = 0;
+        if self.return-fullscreen { self.set-video-fullscreen(true); }
+        self.return-fullscreen = false;
+        if self.in-player { player.activate(); }
+    }
+    public function show-player() {
+        self.in-player = true;
+        if self.watching { player.activate(); }
+    }
     public function hide-player() {
+        self.return-fullscreen = false;
         self.set-video-fullscreen(false);
         self.display-mode = VideoDisplay.inherit-window;
         player.deactivate();
+        if self.docked { self.presentation = Presentation.player; }
         root.in-player = false;
+        self.dock-progress = 0;
         surface.focus();
     }
     search-delay := Timer {
@@ -289,6 +406,7 @@ export component AppWindow inherits Window {
         self.browse(-1);
     }
     function switch-to(index:int) {
+        nav.cancel();
         surface.focus();
         self.check-volume();
         self.section = index;
@@ -310,7 +428,8 @@ export component AppWindow inherits Window {
 
     forward-focus: surface;
     function library-key(event:KeyEvent) -> bool {
-        if self.managing || self.file-busy || self.watching || self.choosing || self.updates-open || self.preview-settings-open || event.repeat { return false; }
+        if self.opening-library { return false; }
+        if self.managing || self.file-busy || self.watching || self.choosing || self.settings-open || event.repeat { return false; }
         if event.text == Key.F5 || ((event.modifiers.control || event.modifiers.meta) && (event.text == "r" || event.text == "R" || event.text == "к" || event.text == "К")) {
             if self.ready { self.rescan(); }
             return true;
@@ -335,6 +454,11 @@ export component AppWindow inherits Window {
     surface := FocusScope {
         key-pressed(event) => {
             if root.watching { return reject; }
+            if event.text == Key.Escape && nav.cancel() { return accept; }
+            if root.download-open {
+                if event.text == Key.Escape { root.hide-download(); }
+                return accept;
+            }
             if root.managing || root.file-busy {
                 if event.text == Key.Escape && !root.file-busy { root.file-result("",false); }
                 return accept;
@@ -343,13 +467,32 @@ export component AppWindow inherits Window {
                 if event.text == Key.Escape { root.dismiss-card-menu(); }
                 return accept;
             }
-            if root.preview-settings-open {
-                if event.text == Key.Escape { root.preview-settings-open = false; }
+            if root.settings-open {
+                if event.text == Key.Escape && !root.installing { root.settings-open = false; }
                 return accept;
+            }
+            if root.docked && !root.sorting && !root.choosing && !root.updates-open {
+                if PlayerShortcuts.fullscreen(event) {
+                    if !event.repeat { root.control(PlayerAction.fullscreen,0); }
+                    return accept;
+                }
+                if !event.modifiers.control && !event.modifiers.meta && !event.modifiers.alt {
+                    if event.text == Key.Escape || (event.modifiers.shift &&
+                        (event.text == "I" || event.text == "i" || event.text == "Ш" || event.text == "ш")) {
+                        if !event.repeat {
+                            if event.text == Key.Escape && card.expanded { card.expanded = false; }
+                            else { root.attach(); }
+                        }
+                        return accept;
+                    }
+                    if event.text == " " {
+                        if !event.repeat && root.has-frame { root.control(PlayerAction.toggle,0); }
+                        return accept;
+                    }
+                }
             }
             if event.text == Key.Escape {
                 if root.installing { return accept; }
-                root.updates-open = false;
                 root.choosing = false;
                 root.sorting = false;
                 return accept;
@@ -403,7 +546,7 @@ export component AppWindow inherits Window {
                 }
                 single-line: true; color: Theme.fg; font-size: 15px;
                 vertical-alignment: center;
-                enabled: root.ready && !root.managing && !root.choosing && !root.watching && !root.updates-open && !root.preview-settings-open;
+                enabled: root.ready && !root.managing && !root.choosing && !root.watching && !root.settings-open;
                 selection-background-color: Theme.focus;
                 selection-foreground-color: #ffffff;
                 edited => {
@@ -415,6 +558,7 @@ export component AppWindow inherits Window {
                     surface.focus();
                 }
                 key-pressed(e) => {
+                    if e.text == Key.Escape && nav.cancel() { return accept; }
                     if root.library-key(e) { return accept; }
                     if e.text == Key.Escape {
                         root.search = "";
@@ -438,7 +582,9 @@ export component AppWindow inherits Window {
             }
         }
     }
-    if root.ready: Sections {
+    nav := Sections {
+        visible: root.ready;
+        interactive: root.ready && root.library-focused && !root.watching && !root.choosing && !root.minimized;
         x: search-box.x; width: search-box.width;
         y: root.tab-top + (48px - self.height) / 2;
         selected: root.section;
@@ -495,11 +641,12 @@ export component AppWindow inherits Window {
         navigate(path) => { root.directory = path; root.refresh(); }
     }
     grid := Feed {
-        visible: root.ready && !root.watching;
+        visible: root.ready && root.library-visible;
         x: root.margin; width: root.body-width;
         y: root.tab-top + (root.nested ? 160px : 112px);
         height: parent.height - self.y;
         cards: root.cards; folders: root.folders;
+        bottom-inset: card.visible ? card.collapsed-height + 16px : 0px;
         preview-enabled: root.preview-autoplay && root.allow-card-menu && root.card-path == "" && !root.offline && !root.in-player;
         hover-id: root.hover-id; hover-image: root.hover-image;
         hover-tracks: root.hover-tracks;
@@ -512,6 +659,7 @@ export component AppWindow inherits Window {
                 root.folder-menu = false;
                 root.card-title = video.title; root.card-token = video.file-token;
                 root.card-path = video.relative;
+                root.share-card-selected(video.relative, video.file-token);
             }
         }
         folder-more(name, x, y) => {
@@ -520,18 +668,23 @@ export component AppWindow inherits Window {
                 root.card-x = x; root.card-y = y;
                 root.library-message = "";
                 root.folder-menu = true;
+                root.share-card-cleared();
                 root.card-title = name; root.card-token = "";
                 root.card-path = root.directory == "" ? name : root.directory + "/" + name;
             }
         }
         hover-duration: root.hover-duration; hover-elapsed: root.hover-elapsed;
+        hover-seek-ack: root.hover-seek-ack;
         hover-video(key) => { root.hover-video(key); }
-        hover-seek(key, fraction) => { root.hover-seek(key, fraction); }
+        hover-seek(key, fraction, serial) => { root.hover-seek(key, fraction, serial); }
         play(key) => {
             if root.ready && !root.offline {
                 if search-delay.running { root.refresh(); }
-                if root.pip { root.control(PlayerAction.back,0); }
-                root.play(key);
+                if root.docked && key == root.player-key { root.attach(); }
+                else {
+                    if root.pip || root.docked { root.control(PlayerAction.back,0); }
+                    root.play(key);
+                }
             } else { root.check-volume(); }
         }
         enter(name) => {
@@ -539,7 +692,18 @@ export component AppWindow inherits Window {
             root.refresh();
         }
     }
-    if root.loading && root.has-source && !root.watching && !root.warning: ScanCenter {
+    if root.opening-library: Rectangle {
+        height: 96px;
+        if !root.open-failed: ScanRing {
+            width: 42px; y: 0px; running: !root.minimized;
+        }
+        Text {
+            y: 54px; height: 32px; color: Theme.fg;
+            horizontal-alignment: center;
+            text: root.open-failed ? @tr("Could not open the library. Check access to the database and restart Frame.") : @tr("Loading…");
+        }
+    }
+    if root.loading && root.has-source && root.library-visible && !root.warning: ScanCenter {
         found: root.found; paused: root.paused;
         active: root.working && !root.choosing && !root.minimized;
         toggle-pause => { root.toggle-pause(); }
@@ -584,7 +748,7 @@ export component AppWindow inherits Window {
         }
     }
 
-    if !root.watching && (!root.loading || root.warning || root.paused): Rectangle {
+    if root.library-visible && (!root.loading || root.warning || root.paused): Rectangle {
         x: root.margin; y: root.header-y; width: root.body-width; height: 42px;
         Image {
             x: -5px; width: 50px; height: 50px;
@@ -594,10 +758,19 @@ export component AppWindow inherits Window {
             x: 49px; text: "Frame"; color: Theme.fg;
             font-size: 24px; font-weight: 750; letter-spacing: -0.6px;
         }
+        if (root.ready && !root.offline) || root.download-active: IconAction {
+            x: parent.width - 146px; icon: @image-url("icons/download.svg");
+            label: root.download-active ? @tr("Download progress") : @tr("Download video");
+            badge: root.download-active;
+            activated => {
+                if root.download-active { root.show-download(); }
+                else { root.open-action(FileAction.download); }
+            }
+        }
         if !root.loading: IconAction {
             x: parent.width - 94px; icon: @image-url("icons/settings.svg");
             label: @tr("Settings"); badge: root.new-version != "";
-            activated => { surface.focus(); root.preview-settings-open = true; }
+            activated => { surface.focus(); root.updates-page = false; root.settings-open = true; }
         }
         IconAction {
             x: parent.width - self.width; icon: @image-url("icons/add.svg");
@@ -605,41 +778,95 @@ export component AppWindow inherits Window {
             activated => { root.open-picker(); }
         }
     }
-    if root.preview-settings-open: Rectangle {
-        TouchArea { clicked => { root.preview-settings-open = false; } }
-        PreviewSettingsPanel {
-            x: parent.width - root.margin - self.width; y: root.header-offset + 72px;
-            autoplay: root.preview-autoplay; history: root.preview-history;
-            failed: root.preview-settings-error;
-            language: root.language; installed: root.app-version; latest: root.new-version;
-            display(lang, mode, paths) => { root.save-display(lang, mode, paths); }
-            updates => { root.show-update-result(); }
-            save(autoplay, history) => { root.save-preview-settings(autoplay, history); }
-            dismiss => { root.preview-settings-open = false; }
-        }
-    }
-    if root.updates-open: Rectangle {
-        TouchArea { clicked => { if !root.installing { root.updates-open = false; } } }
-        UpdatePanel {
-            x: parent.width - root.margin - self.width; y: root.header-offset + 72px;
-            installed: root.app-version; latest: root.new-version;
-            status: root.update-status; checking: root.checking-updates;
-            installing: root.installing; progress: root.update-progress;
-            back => { root.updates-open = false; root.preview-settings-open = true; }
-            install => { root.install-update(); }
-            dismiss => { root.updates-open = false; }
-            check => { root.check-updates(); }
+    // Keep the full picture until the slide finishes. Restore it as soon
+    // as the card leaves its resting position, including on a paused seek.
+    // The full-size canvas follows the window. Ignore intermediate sizes
+    // of the docking animation and coalesce interactive Retina resizes.
+    private property <{ w: int, h: int }> playback-pixels: {
+        w: round(self.width / 1phx), h: round(self.height / 1phx)
+    };
+    callback viewport(int, int);
+    changed playback-pixels => { viewport-delay.start(); viewport-delay.restart(); }
+    viewport-delay := Timer {
+        interval: 90ms; running: false;
+        triggered => {
+            self.stop();
+            root.viewport(root.playback-pixels.w, root.playback-pixels.h);
         }
     }
 
-    if root.card-path != "" && root.allow-card-menu: Rectangle {
+    callback compact-output(bool);
+    private property <bool> compact: docked && !moving;
+    changed compact => { root.compact-output(root.compact); }
+    card := PlayerCard {
+        ready: root.has-frame && root.player-error == "";
+        visible: root.docked || root.moving;
+        opacity: clamp((root.dock-progress - 0.65) / 0.3, 0, 1);
+        x: parent.width - self.width - root.margin;
+        y: parent.height - self.height - 16px;
+        width: clamp(min(parent.width * 0.34, parent.height * 0.64), 320px, 400px);
+        available-height: parent.height - grid.y - 24px;
+        frame: root.player-frame; info: root.playback; caption: root.caption;
+        video-title: root.player-title; error: root.player-error;
+        queue: root.queue; current: root.queue-index;
+        restore => { root.attach(); }
+        action(op,value) => { surface.focus(); root.control(op,value); }
+        choose(key) => { surface.focus(); root.play-following(key); }
+        focus-library => { surface.focus(); }
+    }
+    settings := Motion {
+        open: root.settings-open; compact: true;
+        TouchArea { clicked => { if !root.installing { root.settings-open = false; } } }
+        // Keep one opaque surface when navigating between the two pages.
+        if settings.present: Rectangle {
+            private property <float> step: root.updates-page ? 1 : 0;
+            animate step { duration: 160ms; easing: ease-out; }
+            x: parent.width - root.margin - self.width; y: root.header-offset + 72px - settings.travel;
+            width: 444px; height: root.updates-page ? 332px : root.preview-settings-error ? 397px : 373px;
+            animate height { duration: 160ms; easing: ease-out; }
+            border-radius: 20px; border-width: 1px; border-color: Theme.line; background: Theme.dialog;
+            drop-shadow-color: Theme.shadow; drop-shadow-blur: 24px; drop-shadow-offset-y: 6px;
+            clip: true;
+            opacity: settings.progress;
+            transform-origin: { x: self.width - 74px, y: 0px };
+            transform-scale: 0.975 + 0.025 * settings.progress;
+            TouchArea {}
+            if !root.updates-page: PreviewSettingsPanel {
+                x: -9px * parent.step; opacity: 1 - 0.5 * parent.step;
+                autoplay: root.preview-autoplay; history: root.preview-history;
+                failed: root.preview-settings-error;
+                language: root.language; installed: root.app-version; latest: root.new-version;
+                display(lang, mode, paths) => { root.save-display(lang, mode, paths); }
+                updates => { root.show-update-result(); }
+                save(autoplay, history) => { root.save-preview-settings(autoplay, history); }
+                dismiss => { root.settings-open = false; }
+            }
+            if root.updates-page: UpdatePanel {
+                x: 9px * (1 - parent.step); opacity: 0.5 + 0.5 * parent.step;
+                installed: root.app-version; latest: root.new-version;
+                status: root.update-status; checking: root.checking-updates;
+                installing: root.installing; progress: root.update-progress;
+                back => { root.updates-page = false; }
+                install => { root.install-update(); }
+                dismiss => { root.settings-open = false; }
+                check => { root.check-updates(); }
+            }
+        }
+    }
+
+    card-actions := Motion {
+        open: root.card-path != "" && root.allow-card-menu; compact: true;
+        interrupted: root.managing || root.remove-token != "" || !root.allow-card-menu;
         TouchArea { clicked => { root.dismiss-card-menu(); } }
-        CardMenu {
+        if card-actions.present: CardMenu {
+            opacity: card-actions.progress;
+            private property <bool> below: root.card-y + 23px + self.height < parent.height;
             x: clamp(root.card-x - self.width + 17px, 10px, parent.width - self.width - 10px);
-            y: clamp(root.card-y + 23px + self.height < parent.height ?
-                root.card-y + 19px : root.card-y - 19px - self.height, 8px, parent.height - self.height - 8px);
+            y: clamp(self.below ? root.card-y + 19px : root.card-y - 19px - self.height,
+                8px, parent.height - self.height - 8px) + (self.below ? -card-actions.travel : card-actions.travel);
             sharing: root.share-busy; playing: root.in-player; offline: root.offline;
             folder-mode: root.folder-menu;
+            translations => { root.show-removal(false); }
             choose(op) => {
                 if op == FileAction.share {
                     root.share-card(root.card-path, root.card-x, root.card-y);
@@ -648,25 +875,44 @@ export component AppWindow inherits Window {
             }
         }
     }
-    if root.managing: FileDialog {
-        action: root.file-dialog; original: root.file-target; title: root.card-title;
-        can-move: root.selectable-destination;
-        folder-ready: root.card-token != "";
-        location: root.destination; parent-dir: root.destination-parent; folders: root.destinations;
-        busy: root.file-busy; error: root.file-error;
-        cancel => { if !root.file-busy { root.file-result("",false); } }
-        submit(value) => { root.submit-file(root.file-dialog,value); }
-        browse(dir) => { root.submit-file(FileAction.browse,dir); }
+    files := Motion {
+        open: root.managing;
+        if files.present && root.displayed-action != FileAction.idle: FileDialog {
+            progress: files.progress;
+            install: root.download-install;
+            action: root.displayed-action; original: root.file-target; title: root.card-title;
+            can-move: root.selectable-destination;
+            folder-ready: root.card-token != "";
+            location: root.destination; parent-dir: root.destination-parent; folders: root.destinations;
+            busy: root.file-busy; error: root.file-error;
+            cancel => { if !root.file-busy { root.file-result("",false); } }
+            submit(value) => {
+                root.submit-file(root.file-dialog == FileAction.download && root.download-install ?
+                    FileAction.install-download : root.file-dialog, value);
+            }
+            browse(dir) => { root.submit-file(FileAction.browse,dir); }
+        }
+        if files.present && root.displayed-action == FileAction.idle: TransferPanel {
+            progress: files.progress;
+            label: root.download-label;
+            percent: root.download-percent;
+            stopping: root.cancelling;
+            hide => { root.hide-download(); }
+            stop => { root.cancelling = true; root.cancel-download(); }
+        }
     }
     if root.library-message != "" && !root.watching: Rectangle {
-        width: message.preferred-width + 36px; height: 40px;
+        width: min(parent.width - 32px,message.preferred-width + 36px); height: 40px;
         y: parent.height - self.height - 26px; border-radius: 20px; background: Theme.hover;
         message := Text { text: root.library-message; font-size: 14px; color: Theme.fg; }
     }
-    if root.sorting && root.ready && !root.warning: Rectangle {
+    sort-menu := Motion {
+        open: root.sorting && root.ready && !root.warning; compact: true;
         TouchArea { clicked => { root.sorting = false; } }
-        Rectangle {
-            x: parent.width - root.margin - self.width; y: root.status-y + 44px; width: root.sort-width; height: 226px;
+        if sort-menu.present: Rectangle {
+            opacity: sort-menu.progress;
+            x: parent.width - root.margin - self.width; y: root.status-y + 44px - sort-menu.travel;
+            width: root.sort-width; height: 226px;
             background: Theme.popup; border-radius: 14px; border-width: 1px; border-color: Theme.line;
             TouchArea {}
             Rectangle { x: 14px; y: 99px; height: 1px; width: parent.width - 28px; background: Theme.line; }
@@ -697,18 +943,31 @@ export component AppWindow inherits Window {
             }
         }
     }
-    picker := Picker {
-        visible: root.choosing;
-        location: root.location; entries: root.choices; error: root.choose-error; busy: root.browsing;
-        browse(index) => { root.browsing = true; root.browse(index); }
-        cancel => { root.choosing = false; }
+    folders-motion := Motion {
+        open: root.choosing;
+        picker := Picker {
+            progress: folders-motion.progress;
+            location: root.location; entries: root.choices; error: root.choose-error; busy: root.browsing;
+            browse(index) => { root.browsing = true; root.browse(index); }
+            cancel => { root.choosing = false; }
+        }
+    }
+    // Exposed library tiles must not open another video as the player grows.
+    if root.watching && root.moving: TouchArea {
+        scroll-event(e) => { return accept; }
     }
     player := PlayerView {
-        visible: root.watching;
+        visible: root.watching || root.moving;
+        dock-progress: root.dock-progress;
+        x: card.x * self.dock-progress;
+        y: card.y * self.dock-progress;
+        width: parent.width + (card.width - parent.width) * self.dock-progress;
+        height: parent.height + (card.picture-height - parent.height) * self.dock-progress;
+        opacity: clamp((1 - self.dock-progress) * 16, 0, 1);
         title-inset: root.title-height;
         info: root.playback; options: root.options; video-title: root.player-title;
         frame: root.player-frame; backdrop: root.player-backdrop; has-frame: root.has-frame;
-        following: root.following;
+        queue: root.queue; first-following: root.queue-index + 1;
         play-following(key) => { root.play-following(key); }
         has-previous: root.has-previous;
         has-next: root.has-next; full: root.video-fullscreen;
@@ -724,10 +983,41 @@ export component AppWindow inherits Window {
         share => { root.share(); }
         sources: root.sources; caption: root.caption;
         translation-status: root.translation-status; translation-busy: root.translation-busy;
+        disk-tracks: root.disk-tracks;
+        export-folder: root.export-folder; folder-error: root.folder-error;
+        choose-export-folder(reset) => { root.choose-export-folder(reset); }
+        export-audio(i,kbps) => { root.export-audio(i,kbps); }
+        disk-saved: root.disk-saved; disk-pending: root.disk-pending;
+        disk-busy: root.disk-busy; disk-status: root.disk-status;
+        confirming-removal: root.remove-playing && removal.open;
+        remove-tracks => { root.show-removal(true); }
+        forget-disk => { root.forget-disk(); }
+        clean-disk(auth,remember) => { root.clean-disk(auth,remember); }
+        translate-disk(track,from,to,mode,auth,remember) => { root.translate-disk(track,from,to,mode,auth,remember); }
+        vot-link: root.vot-link;
+        translate-link(link,from,to,mode) => { root.translate-link(link,from,to,mode); }
         inspect-captions => { root.inspect-captions(); }
         translate-captions(index,lang,key) => {root.translate-captions(index,lang,key);}
         cancel-translation => { root.cancel-translation(); }
         action(op,value) => { root.control(op,value); }
+    }
+    removal := Motion {
+        open: root.remove-token != "";
+        if removal.present: VotRemoval {
+            progress: removal.progress;
+            dismiss => {
+                root.remove-token = "";
+                if !root.remove-playing { surface.focus(); }
+            }
+            remove(audio,subs) => {
+                root.remove-vot(root.remove-session,root.remove-token,root.remove-playing,audio,subs);
+                if root.remove-playing && root.remove-token == root.media-token {
+                    root.cancel-translation();
+                    player.finish-translation();
+                } else if !root.remove-playing { surface.focus(); }
+                root.remove-token = "";
+            }
+        }
     }
     if root.windows-controls && !root.full-screen: WindowControls {
         y: 0px; height: root.title-height;

@@ -1,0 +1,46 @@
+// The owner stays mounted, so reversing a transition starts at the current
+// position. Large panels can be created conditionally with "if ...present".
+export component Motion inherits Rectangle {
+    in property <bool> open;
+    in property <bool> compact;
+    in property <bool> interrupted;
+    in property <duration> enter-duration: compact ? 155ms : 205ms;
+    out property <float> progress: open ? 1 : 0;
+    private property <bool> finished;
+    changed open => { if self.open { self.finished = false; } }
+    changed interrupted => { if self.interrupted && !self.open { self.finished = true; } }
+    out property <bool> present: (progress > 0 && !interrupted && !finished) || open;
+    out property <length> travel: (compact ? 5px : 9px) * (1 - progress);
+    visible: present;
+    animate progress {
+        duration: root.open ? root.enter-duration : 115ms;
+        easing: cubic-bezier(0.22, 0.72, 0.24, 1);
+    }
+    Rectangle {
+        visible: root.present;
+        @children
+    }
+    // A fresh press ends the exit immediately. Disabling this area in
+    // pointer-event passes that press to the newly exposed controls.
+    TouchArea {
+        enabled: !root.open && root.present;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down { root.finished = true; }
+        }
+        scroll-event(e) => { root.finished = true; return reject; }
+    }
+}
+
+// Fade the scrim by color and composite only the panel, not the whole video.
+export component Modal inherits Rectangle {
+    in property <float> progress;
+    background: #000000.with-alpha(0.66 * progress);
+}
+
+export component DialogSurface inherits Rectangle {
+    in property <float> progress;
+    opacity: progress;
+    in property <length> available-height;
+    y: (available-height - self.height) / 2 + (1 - progress) * 8px;
+    transform-scale: 0.976 + 0.024 * progress;
+}

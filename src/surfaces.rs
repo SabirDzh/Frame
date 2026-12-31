@@ -167,8 +167,19 @@ pub fn bind(app: &AppWindow, mini: &MiniWindow, tx: Sender<Request>) {
                 let enter = !app.get_video_fullscreen();
                 if app.get_pip() {
                     restore(&app, &mini, true);
+                } else if app.get_docked() {
+                    app.invoke_attach();
                 }
                 app.invoke_set_video_fullscreen(enter);
+            }
+            PlayerAction::Dock => {
+                // The fullscreen exit button is available before the first frame.
+                if app.get_in_player() && (app.get_has_frame() || app.get_video_fullscreen()) {
+                    if app.get_pip() {
+                        restore(&app, &mini, true);
+                    }
+                    app.invoke_dock();
+                }
             }
             PlayerAction::Pip if app.get_pip() => restore(&app, &mini, true),
             PlayerAction::Pip => {

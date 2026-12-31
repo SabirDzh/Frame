@@ -1,50 +1,106 @@
+import { Motion, Modal, DialogSurface } from "motion.slint";
 import { Theme, Action } from "common.slint";
 import { PlayerButton } from "player_controls.slint";
 import { Scrollbar } from "scrollbar.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
 
-export struct TimedNote { key: string, time: string, body: string }
-export enum NoteAction { open, close, save, remove, jump }
+export struct TimedNote {
+    key: string, time: string, body: string,
+    rendered: styled-text, links: bool, picture: image,
+}
+export struct NoteDraft { body: string, time: string, has-picture: bool }
+export struct NoteSelection { body: string, start: int, end: int }
+export enum NoteAction { open, close, save, remove, jump, view }
+
+export global NoteTools {
+    in-out property <image> picture;
+    in-out property <image> enlarged;
+    in-out property <int> generation;
+    private property <image> empty;
+    callback pick();
+    callback discard();
+    callback format(string, int, int, string) -> NoteSelection;
+
+    public function reset() {
+        self.generation += 1;
+        self.picture = self.empty;
+        self.enlarged = self.empty;
+        self.discard();
+    }
+    public function hide-image() { self.enlarged = self.empty; }
+}
+
+component NoteButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary;
+    in property <bool> usable;
+    callback clicked();
+    width: 82px; height: 32px; border-radius: 16px;
+    accessible-role: button; accessible-label: label;
+    accessible-action-default => { if root.usable { root.clicked(); } }
+    background: primary ? Theme.fg : hit.pressed ? Theme.pressed : hit.has-hover ? Theme.hover : transparent;
+    opacity: !usable ? 0.45 : primary && hit.has-hover ? 0.85 : 1;
+    Text {
+        text: root.label; font-size: 13px; font-weight: root.primary ? 600 : 500;
+        color: root.primary ? Theme.bg : Theme.fg;
+    }
+    hit := TouchArea { enabled: root.usable; mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
 
 export component NotesPanel inherits Rectangle {
+    in property <bool> active;
+    in property <float> progress;
     in property <[TimedNote]> entries;
     in property <string> current-time;
     in property <string> error;
     in property <bool> busy;
     in property <int> revision;
     in-out property <string> edit-key;
-    private property <string> edit-time;
     private property <string> delete-key;
-    callback note(NoteAction, string, string);
+    private property <bool> attached: NoteTools.picture.width > 0;
+    private property <bool> writable: !busy && delete-key == "" && NoteTools.enlarged.width == 0;
+    private property <bool> can-save: writable && (editor.text != "" || attached);
+    callback note(NoteAction, string, NoteDraft);
     callback close-panel();
 
     function reset-editor() {
+        NoteTools.reset();
         editor.text = "";
         self.edit-key = "";
-        self.edit-time = "";
+        stamp-input.text = root.current-time;
         self.delete-key = "";
         input-scroll.content-y = 0px;
+        editor.focus();
     }
     function dismiss() {
-        if self.delete-key != "" { self.delete-key = ""; }
-        else if self.edit-key != "" { self.reset-editor(); }
+        if NoteTools.enlarged.width > 0 { NoteTools.hide-image(); }
+        else if self.delete-key != "" { self.delete-key = ""; }
+        else if self.edit-key != "" && !self.busy { self.reset-editor(); }
         else { self.close-panel(); }
     }
     function save() {
-        if !root.busy && editor.text != "" && root.delete-key == "" {
-            root.note(NoteAction.save,root.edit-key,editor.text);
+        if root.can-save {
+            root.note(NoteAction.save,root.edit-key,{ body: editor.text, time: stamp-input.text, has-picture: root.attached });
         }
     }
-    changed revision => { root.reset-editor(); }
-    init => { editor.focus(); }
-    background: @linear-gradient(90deg, #0000000a, #00000045);
+    function format(mark: string) {
+        let selection = NoteTools.format(editor.text, editor.anchor-position-byte-offset, editor.cursor-position-byte-offset, mark);
+        editor.text = selection.body;
+        editor.focus();
+        editor.set-selection-offsets(selection.start, selection.end);
+    }
+    changed current-time => { if self.edit-key == "" { stamp-input.text = root.current-time; } }
+    changed revision => { if self.active { self.reset-editor(); } }
+    init => { stamp-input.text = root.current-time; editor.focus(); }
+    background: @linear-gradient(90deg, #000000.with-alpha(0.04 * progress), #000000.with-alpha(0.27 * progress));
     TouchArea {
         clicked => { root.dismiss(); }
         scroll-event(e) => { return accept; }
     }
     panel := Rectangle {
         width: clamp(parent.width * 0.32, 362px, 464px);
-        height: parent.height - 44px; x: parent.width - self.width - 16px; y: 22px;
+        height: parent.height - 44px; x: parent.width - self.width - 16px + 22px * (1 - root.progress); y: 22px;
+        opacity: root.progress;
         border-radius: 20px; background: Theme.dialog.with-alpha(0.97);
         border-width: 1px; border-color: Theme.line;
         TouchArea { scroll-event(e) => { return accept; } }
@@ -69,7 +125,8 @@ export component NotesPanel inherits Rectangle {
             x: 8px; width: parent.width - 24px; y: 70px; height: footer.y - self.y - 8px;
             horizontal-scrollbar-policy: always-off; vertical-scrollbar-policy: always-off;
             for entry in root.entries: Rectangle {
-                width: list.visible-width; height: 58px + body.preferred-height;
+                width: list.visible-width;
+                height: 54px + body.height + (entry.picture.width > 0 ? 116px : 0px);
                 Rectangle {
                     y: 0px; height: parent.height - 4px; border-radius: 12px;
                     background: root.edit-key == entry.key ? Theme.hover : jump.has-hover ? Theme.panel : transparent;
@@ -78,15 +135,37 @@ export component NotesPanel inherits Rectangle {
                         border-radius: 6px; background: Theme.hover;
                         stamp := Text { text: entry.time; color: Theme.fg; font-size: 13px; font-weight: 600; }
                     }
-                    body := Text {
-                        x: 12px; y: 39px; width: parent.width - 24px; wrap: word-wrap;
-                        text: entry.body; color: Theme.fg; font-size: 14px;
-                    }
                     accessible-role: button; accessible-label: @tr("Jump to ") + entry.time + " " + entry.body;
-                    accessible-action-default => { root.note(NoteAction.jump, entry.key, ""); }
+                    accessible-action-default => { if !root.busy { root.note(NoteAction.jump, entry.key, {}); } }
                     jump := TouchArea {
                         enabled: !root.busy; mouse-cursor: pointer;
-                        clicked => { root.note(NoteAction.jump,entry.key,""); }
+                        clicked => { root.note(NoteAction.jump,entry.key,{}); }
+                    }
+                    body := StyledText {
+                        x: 12px; y: 40px; width: parent.width - 24px;
+                        height: entry.body == "" ? 0px : self.preferred-height;
+                        text: entry.rendered; default-color: Theme.fg; default-font-size: 14px;
+                        link-color: Theme.light ? #0058b8 : #75baff;
+                        link-clicked(time) => {
+                            if !root.busy { root.note(NoteAction.jump,entry.key,{time: time}); }
+                        }
+                    }
+                    if !entry.links: TouchArea {
+                        x: body.x; y: body.y; width: body.width; height: body.height;
+                        enabled: !root.busy; mouse-cursor: pointer;
+                        clicked => { root.note(NoteAction.jump,entry.key,{}); }
+                    }
+                    if entry.picture.width > 0: Rectangle {
+                        x: 12px; y: body.y + body.height + 6px;
+                        width: min(parent.width - 24px, 190px); height: 106px;
+                        background: Theme.panel; border-radius: 9px; clip: true;
+                        Image { width: 100%; height: 100%; source: entry.picture; image-fit: contain; }
+                        accessible-role: button; accessible-label: @tr("Open image");
+                        accessible-action-default => { if !root.busy { root.note(NoteAction.view,entry.key,{}); } }
+                        TouchArea {
+                            mouse-cursor: pointer; enabled: !root.busy;
+                            clicked => { root.note(NoteAction.view,entry.key,{}); }
+                        }
                     }
                     PlayerButton {
                         x: parent.width - 82px; y: 2px; name: @tr("Edit"); show-tip: false;
@@ -94,7 +173,10 @@ export component NotesPanel inherits Rectangle {
                         Image { colorize: Theme.fg; width: 18px; height: 18px; source: @image-url("icons/edit.svg"); }
                         activate => {
                             root.edit-key = entry.key;
-                            root.edit-time = entry.time;
+                            NoteTools.reset();
+                            stamp-input.text = entry.time;
+                            NoteTools.picture = entry.picture;
+                            input-scroll.content-y = 0px;
                             editor.text = entry.body;
                             editor.focus();
                         }
@@ -113,20 +195,46 @@ export component NotesPanel inherits Rectangle {
             extent: list.content-height; viewport: list.visible-height; offset <=> list.content-y;
         }
         footer := Rectangle {
-            x: 16px; width: parent.width - 32px;
-            height: root.error == "" ? 166px : 202px; y: parent.height - self.height;
+            x: 14px; width: parent.width - 28px;
+            height: composer.height + 52px + (root.error == "" ? 0px : 36px);
+            y: parent.height - self.height;
             Text {
-                x: 2px; y: 0px; font-size: 13px; font-weight: 550; color: Theme.muted;
-                text: root.edit-key == "" ? @tr("New note  ·  ") + root.current-time : @tr("Edit  ·  ") + root.edit-time;
+                x: 4px; y: 1px; height: 28px; vertical-alignment: center;
+                font-size: 13px; font-weight: 550; color: Theme.muted;
+                text: root.edit-key == "" ? @tr("New note") : @tr("Edit");
             }
             Rectangle {
-                y: 25px; height: 74px; border-radius: 12px; background: Theme.panel;
+                x: parent.width - self.width; y: 0px; width: 112px; height: 29px;
+                border-radius: 8px; background: Theme.panel;
+                border-width: 1px; border-color: stamp-input.has-focus ? Theme.faint : Theme.line;
+                Image {
+                    x: 9px; width: 16px; height: 16px;
+                    colorize: Theme.muted; source: @image-url("icons/note-time.svg");
+                }
+                stamp-input := TextInput {
+                    x: 30px; width: parent.width - 35px; height: parent.height;
+                    accessible-label: @tr("Note time"); single-line: true;
+                    color: Theme.fg; font-size: 13px; font-weight: 550;
+                    horizontal-alignment: center; vertical-alignment: center;
+                    selection-background-color: Theme.focus;
+                    read-only: !root.writable;
+                    changed has-focus => { if self.has-focus { self.select-all(); } }
+                    accepted => { editor.focus(); }
+                    key-pressed(e) => {
+                        if e.text == Key.Escape { root.dismiss(); return accept; }
+                        return reject;
+                    }
+                }
+            }
+            composer := Rectangle {
+                y: 38px; height: 120px + (root.attached ? 68px : 0px);
+                border-radius: 14px; background: Theme.panel;
                 border-width: 1px; border-color: editor.has-focus ? Theme.faint : Theme.line;
                 if editor.text == "": Text {
-                    x: 12px; y: 10px; color: Theme.faint; font-size: 14px; text: @tr("Write a note…");
+                    x: 12px; y: 11px; color: Theme.faint; font-size: 14px; text: @tr("Write a note…");
                 }
                 input-scroll := ScrollView {
-                    x: 12px; y: 10px; width: parent.width - 24px; height: parent.height - 20px;
+                    x: 12px; y: 11px; width: parent.width - 24px; height: 59px;
                     content-width: self.visible-width;
                     content-height: max(self.visible-height, editor.preferred-height);
                     horizontal-scrollbar-policy: always-off; vertical-scrollbar-policy: always-off;
@@ -134,7 +242,7 @@ export component NotesPanel inherits Rectangle {
                         single-line: false; wrap: word-wrap; color: Theme.fg; font-size: 14px;
                         accessible-label: @tr("Note text");
                         selection-background-color: Theme.focus;
-                        read-only: root.busy || root.delete-key != "";
+                        read-only: !root.writable;
                         cursor-position-changed(pos) => {
                             if pos.y + input-scroll.content-y < 0px {
                                 input-scroll.content-y = -pos.y;
@@ -149,37 +257,96 @@ export component NotesPanel inherits Rectangle {
                         }
                     }
                 }
+                if root.attached: Rectangle {
+                    x: 12px; y: 74px; width: 86px; height: 58px; border-radius: 8px;
+                    clip: true; background: Theme.bg;
+                    Image { source: NoteTools.picture; image-fit: contain; width: 100%; height: 100%; }
+                    PlayerButton {
+                        x: parent.width - 24px; y: 2px; width: 22px; height: 22px;
+                        name: @tr("Remove image"); show-tip: false; usable: root.writable;
+                        custom: true; background: #101010cc;
+                        Image { width: 15px; height: 15px; source: @image-url("icons/clear.svg"); colorize: white; }
+                        activate => { NoteTools.reset(); editor.focus(); }
+                    }
+                }
+                tools := Rectangle {
+                    x: 8px; y: parent.height - 40px; width: parent.width - 16px; height: 32px;
+                    private property <length> step: min(34px,(cancel.x - 6px) / 5);
+                    for mark[i] in ["**", "*", "~~", "time", "image"]: PlayerButton {
+                        x: i * tools.step; width: tools.step; height: 32px; border-radius: 8px;
+                        custom: true; usable: root.writable; align-left: i < 2;
+                        name: i == 0 ? @tr("Bold") : i == 1 ? @tr("Italic") : i == 2 ? @tr("Strikethrough") :
+                            i == 3 ? @tr("Insert timecode") : @tr("Attach image");
+                        if i < 3: Text {
+                            text: i == 0 ? "B" : i == 1 ? "I" : "S"; font-size: 16px;
+                            font-weight: i == 0 ? 800 : 550; font-italic: i == 1;
+                            color: Theme.fg;
+                        }
+                        if i == 2: Rectangle { width: 14px; height: 1.4px; background: Theme.fg; }
+                        if i >= 3: Image {
+                            width: 18px; height: 18px; colorize: Theme.fg;
+                            source: i == 3 ? @image-url("icons/note-time.svg") : @image-url("icons/note-image.svg");
+                        }
+                        activate => {
+                            if i == 4 { NoteTools.pick(); editor.focus(); }
+                            else { root.format(i == 3 ? root.current-time : mark); }
+                        }
+                    }
+                    cancel := NoteButton {
+                        x: commit.x - self.width - 3px; label: @tr("Cancel note");
+                        usable: root.writable; clicked => { root.reset-editor(); }
+                    }
+                    commit := NoteButton {
+                        x: parent.width - self.width; primary: true;
+                        label: root.edit-key == "" ? @tr("Add") : @tr("Save");
+                        usable: root.can-save; clicked => { root.save(); }
+                    }
+                }
             }
             if root.error != "": Text {
-                y: 100px; height: 36px; width: parent.width; vertical-alignment: center;
-                wrap: word-wrap; text: root.error; color: Theme.danger; font-size: 13px;
-            }
-            if root.edit-key != "": Action {
-                x: parent.width - 232px; y: parent.height - 56px; width: 104px; label: @tr("Cancel");
-                has-icon: false; usable: !root.busy; activated => { root.reset-editor(); }
-            }
-            Action {
-                x: parent.width - self.width; y: parent.height - 56px; width: 120px;
-                label: root.edit-key == "" ? @tr("Add") : @tr("Save");
-                has-icon: false; primary: true; usable: !root.busy && editor.text != "";
-                activated => { root.save(); }
+                y: composer.y + composer.height + 3px; height: 36px; width: parent.width;
+                vertical-alignment: center; wrap: word-wrap; text: root.error; color: Theme.danger; font-size: 13px;
             }
         }
-        if root.delete-key != "": Rectangle {
-            border-radius: 20px; background: Theme.overlay;
-            TouchArea { clicked => { root.delete-key = ""; } }
-            Rectangle {
-                width: parent.width - 40px; height: 132px; border-radius: 18px; background: Theme.panel;
-                TouchArea {}
-                Text { x: 20px; y: 22px; text: @tr("Delete note?"); color: Theme.fg; font-weight: 600; font-size: 17px; }
-                Action { x: 20px; y: 70px; width: 122px; label: @tr("Cancel"); has-icon: false;
-                    activated => { root.delete-key = ""; }
-                }
-                Action { x: parent.width - 142px; y: 70px; width: 122px; primary: true;
-                    label: @tr("Delete"); has-icon: false; usable: !root.busy;
-                    activated => { root.note(NoteAction.remove,root.delete-key,""); root.delete-key = ""; }
+        deletion := Motion {
+            open: root.delete-key != ""; compact: true;
+            if deletion.present: Modal {
+                border-radius: 20px; progress: deletion.progress;
+                TouchArea { clicked => { root.delete-key = ""; } }
+                DialogSurface {
+                    progress: deletion.progress; available-height: parent.height;
+                    width: parent.width - 40px; height: 132px; border-radius: 18px; background: Theme.panel;
+                    TouchArea {}
+                    Text { x: 20px; y: 22px; text: @tr("Delete note?"); color: Theme.fg; font-weight: 600; font-size: 17px; }
+                    Action { x: 20px; y: 70px; width: 122px; label: @tr("Cancel"); has-icon: false;
+                        activated => { root.delete-key = ""; }
+                    }
+                    Action { x: parent.width - 142px; y: 70px; width: 122px; primary: true;
+                        label: @tr("Delete"); has-icon: false; usable: !root.busy;
+                        activated => { root.note(NoteAction.remove,root.delete-key,{}); root.delete-key = ""; }
+                    }
                 }
             }
+        }
+    }
+    viewer := Motion {
+        open: NoteTools.enlarged.width > 0;
+        private property <image> current: NoteTools.enlarged;
+        private property <image> previous;
+        private property <image> empty;
+        changed current => { if self.open { self.previous = self.current; } }
+        changed present => { if !self.present { self.previous = self.empty; } }
+        background: #000000.with-alpha(0.85 * self.progress);
+        Image {
+            width: parent.width - 64px; height: parent.height - 80px; image-fit: contain;
+            source: viewer.open ? viewer.current : viewer.previous;
+            opacity: viewer.progress;
+            transform-scale: 0.96 + 0.04 * viewer.progress;
+        }
+        TouchArea { clicked => { NoteTools.hide-image(); } }
+        PlayerButton {
+            opacity: viewer.progress; x: parent.width - 56px; y: 12px; name: @tr("Close (Esc)"); show-tip: false;
+            icon: @image-url("icons/clear.svg"); activate => { NoteTools.hide-image(); }
         }
     }
 }

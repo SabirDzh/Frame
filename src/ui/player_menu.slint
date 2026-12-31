@@ -3,7 +3,7 @@ import { Scrollbar } from "scrollbar.slint";
 import { ListView } from "std-widgets.slint";
 import { PlayerAction, PlaybackOptions, PlaybackInfo, Cue, Speeds } from "player_controls.slint";
 
-export enum Page { closed, settings, speed, audio, subtitles, chapters, translate, sleep, notes }
+export enum Page { closed, settings, speed, audio, subtitles, chapters, translate, sleep, notes, quality, export-audio }
 
 export component Setting inherits Rectangle {
     in property <image> icon;
@@ -15,14 +15,15 @@ export component Setting inherits Rectangle {
     accessible-checkable: toggle;
     accessible-checked: checked;
     callback activate();
-    height: 48px;
+    min-height: 40px; preferred-height: 48px;
     accessible-role: button;
     accessible-label: label + " " + value;
     accessible-action-default => { if root.usable { root.activate(); } }
     background: hit.has-hover && usable ? #ffffff1a : transparent;
-    Image { x: 8px; width: 24px; height: 24px; source: root.icon; }
+    if root.icon.width > 0: Image { x: 8px; width: 24px; height: 24px; source: root.icon; }
     label-text := Text {
-        x: 56px; font-size: 14px; color: #f5f5f5; text: root.label;
+        x: root.icon.width > 0 ? 56px : 44px;
+        font-size: 14px; color: #f5f5f5; text: root.label;
     }
     Text {
         x: label-text.x + label-text.preferred-width + 16px;
@@ -50,11 +51,15 @@ export component Setting inherits Rectangle {
 }
 
 export component PlayerMenu inherits Rectangle {
-    in-out property <Page> page;
+    in property <Page> page;
+    callback navigate(Page);
     in property <PlaybackInfo> info;
     in property <bool> has-next;
     in property <PlaybackOptions> options;
     in-out property <bool> lighting;
+    private property <[string]> qualities: [@tr("Auto"), @tr("Original"), "2160p · 4K", "1440p · 2K (QHD)", "1080p", "720p", "480p", "360p"];
+    private property <bool> quality-list: page == Page.quality;
+    private property <length> footer-height: quality-list || page == Page.audio ? 49px : 0px;
     private property <[string]> timers: [@tr("OFF"), @tr("10 min"), @tr("15 min"), @tr("20 min"), @tr("30 min"), @tr("45 min"), @tr("60 min"), @tr("End of video")];
     private property <bool> timer-list: page == Page.sleep;
     private property <length> row-height: timer-list ? 48px : 44px;
@@ -64,20 +69,29 @@ export component PlayerMenu inherits Rectangle {
     in property <length> available-height;
     callback action(PlayerAction, float);
     private property <[string]> rates: Speeds.labels;
-    private property <[string]> choices: timer-list ? timers : page == Page.speed ? rates : page == Page.audio ? audio-tracks : subtitle-tracks;
-    private property <int> selected: timer-list ? options.sleep : page == Page.speed ? info.rate : page == Page.audio ? info.audio :
+    private property <[string]> choices: quality-list ? qualities : timer-list ? timers : page == Page.speed ? rates : page == Page.audio ? audio-tracks : subtitle-tracks;
+    private property <int> selected: quality-list ? options.quality : timer-list ? options.sleep : page == Page.speed ? info.rate : page == Page.audio ? info.audio :
         page == Page.chapters ? info.chapter : info.subtitle;
     private property <bool> overview: page == Page.settings;
+    private property <float> page-progress: overview ? 1 : 0;
+    animate page-progress { duration: 150ms; easing: ease-out; }
     private property <bool> seeking: page == Page.chapters;
     private property <int> count: seeking ? chapters.length : choices.length;
-    private property <string> title: timer-list ? @tr("Sleep timer") : seeking ? @tr("Chapters") : page == Page.speed ? @tr("Playback speed") :
+    private property <string> title: quality-list ? @tr("Quality") : timer-list ? @tr("Sleep timer") : seeking ? @tr("Chapters") : page == Page.speed ? @tr("Playback speed") :
         page == Page.audio ? @tr("Audio track") : @tr("Subtitles");
     background: #09090ac9; border-radius: 12px; clip: true;
-    width: overview ? 562px : timer-list ? 251px : 400px;
-    height: min(available-height, overview ? 400px : 60px + row-height * count);
+    width: overview ? 562px : quality-list ? 320px : timer-list ? 251px : 400px;
+    height: min(available-height, overview ? 448px : 60px + row-height * count + footer-height);
     TouchArea {}
     if root.overview: VerticalLayout {
+        x: -7px * (1 - root.page-progress); width: parent.width;
+        opacity: 0.6 + 0.4 * root.page-progress;
         padding: 8px; spacing: 0px;
+        Setting {
+            label: @tr("Quality"); icon: @image-url("icons/film.svg");
+            value: root.qualities[root.options.quality];
+            activate => { root.navigate(Page.quality); }
+        }
         Setting {
             label: @tr("Stable volume"); icon: @image-url("icons/balance.svg");
             toggle: true; checked: root.options.balance; usable: root.options.can-balance;
@@ -100,30 +114,32 @@ export component PlayerMenu inherits Rectangle {
             usable: root.audio-tracks.length > 0;
             value: root.info.audio >= 0 && root.info.audio < root.audio-tracks.length ?
                 root.audio-tracks[root.info.audio] : @tr("No tracks");
-            activate => { root.page = Page.audio; }
+            activate => { root.navigate(Page.audio); }
         }
         Setting {
             label: @tr("Subtitles"); icon: @image-url("icons/subtitle.svg");
             usable: root.subtitle-tracks.length > 1;
             value: !self.usable ? @tr("Not available") : root.info.subtitle > 0 && root.info.subtitle < root.subtitle-tracks.length ?
                 root.subtitle-tracks[root.info.subtitle] : @tr("Off");
-            activate => { root.page = Page.subtitles; }
+            activate => { root.navigate(Page.subtitles); }
         }
         Setting {
-            label: @tr("Subtitle translation"); icon: @image-url("icons/translate.svg");
-            value: @tr("Yandex"); activate => { root.page = Page.translate; }
+            label: @tr("Video translation"); icon: @image-url("icons/translate.svg");
+            value: @tr("Yandex") + " · VOT"; activate => { root.navigate(Page.translate); }
         }
         Setting {
             label: @tr("Sleep timer"); icon: @image-url("icons/sleep.svg");
-            value: root.timers[root.options.sleep]; activate => { root.page = Page.sleep; }
+            value: root.timers[root.options.sleep]; activate => { root.navigate(Page.sleep); }
         }
         Setting {
             label: @tr("Playback speed"); icon: @image-url("icons/speed.svg");
             value: root.info.rate == Speeds.normal ? @tr("Normal") : root.rates[root.info.rate];
-            activate => { root.page = Page.speed; }
+            activate => { root.navigate(Page.speed); }
         }
     }
     if !root.overview: Rectangle {
+        x: 7px * root.page-progress; width: parent.width;
+        opacity: 1 - 0.4 * root.page-progress;
         Rectangle {
             height: 50px; y: 0px;
             Rectangle {
@@ -134,7 +150,7 @@ export component PlayerMenu inherits Rectangle {
                 Text { x: 44px; text: root.title; font-size: 14px; font-weight: 600; color: white; }
                 back := TouchArea {
                     mouse-cursor: pointer;
-                    clicked => { root.page = root.seeking ? Page.closed : Page.settings; }
+                    clicked => { root.navigate(root.seeking ? Page.closed : Page.settings); }
                 }
             }
             if root.seeking && root.has-next: Rectangle {
@@ -147,7 +163,7 @@ export component PlayerMenu inherits Rectangle {
             Rectangle { y: parent.height - 1px; height: 1px; background: #ffffff29; }
         }
         list := ListView {
-            x: 8px; y: 51px; height: parent.height - 59px;
+            x: 8px; y: 51px; height: parent.height - 59px - root.footer-height;
             width: parent.width - (root.count * root.row-height > self.height ? 24px : 16px);
             horizontal-scrollbar-policy: always-off;
             vertical-scrollbar-policy: always-off;
@@ -155,10 +171,13 @@ export component PlayerMenu inherits Rectangle {
                 width: list.visible-width; height: root.row-height;
                 background: item.has-hover ? #ffffff1f : transparent;
                 accessible-role: button; accessible-label: option.text;
+                accessible-checkable: root.quality-list; accessible-checked: root.quality-list && i == root.selected;
                 accessible-action-default => { self.choose(); }
                 function choose() {
                     if root.seeking {
                         root.action(PlayerAction.seek,root.chapters[i].fraction);
+                    } else if root.quality-list {
+                        root.action(PlayerAction.quality, i);
                     } else {
                         root.action(root.timer-list ? PlayerAction.sleep : root.page == Page.speed ? PlayerAction.speed :
                             root.page == Page.audio ? PlayerAction.audio : PlayerAction.subtitles, i);
@@ -183,6 +202,24 @@ export component PlayerMenu inherits Rectangle {
             x: parent.width - self.width; y: list.y; height: list.height;
             extent: list.content-height; viewport: list.visible-height;
             offset <=> list.content-y;
+        }
+        if root.page == Page.audio: VerticalLayout {
+            x: 8px; width: parent.width - 16px;
+            y: list.y + list.height; height: root.footer-height;
+            Rectangle { height: 1px; background: #ffffff29; }
+            Setting {
+                label: @tr("Export audio…"); icon: @image-url("icons/download.svg");
+                activate => { root.navigate(Page.export-audio); }
+            }
+        }
+        if root.quality-list: VerticalLayout {
+            x: 8px; width: parent.width - 16px;
+            y: list.y + list.height; height: root.footer-height;
+            Rectangle { height: 1px; background: #ffffff29; }
+            Setting {
+                label: @tr("Moderate sharpening"); toggle: true; checked: root.options.sharpen;
+                activate => { root.action(PlayerAction.sharpen, self.checked ? 0 : 1); }
+            }
         }
     }
 }

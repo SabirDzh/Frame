@@ -1,8 +1,9 @@
+import { Modal, DialogSurface } from "motion.slint";
 import { Theme, Action } from "common.slint";
 import { ListView } from "std-widgets.slint";
 import { Scrollbar } from "scrollbar.slint";
 
-export enum FileAction { idle, share, copy-path, rename, move-file, trash, create, browse, prepare, rename-folder, move-folder, trash-folder }
+export enum FileAction { idle, share, copy-path, rename, move-file, trash, create, browse, prepare, rename-folder, move-folder, trash-folder, download, install-download }
 
 export component CardMenu inherits Rectangle {
     in property <bool> sharing;
@@ -10,7 +11,8 @@ export component CardMenu inherits Rectangle {
     in property <bool> offline;
     in property <bool> folder-mode;
     callback choose(FileAction);
-    width: 254px; height: folder-mode ? 142px : 224px; border-radius: 15px;
+    callback translations();
+    width: 254px; height: folder-mode ? 142px : 265px; border-radius: 15px;
     background: Theme.dialog; border-width: 1px; border-color: Theme.line;
     drop-shadow-color: Theme.shadow; drop-shadow-blur: 20px; drop-shadow-offset-y: 5px;
     TouchArea {}
@@ -24,7 +26,7 @@ export component CardMenu inherits Rectangle {
         private property <bool> usable: !root.offline && (i == 0 ? !root.sharing : i == 1 || !root.playing);
         visible: !root.folder-mode || i >= 2;
         private property <color> ink: i == 4 ? Theme.danger : Theme.fg;
-        x: 6px; y: 6px + (i - (root.folder-mode ? 2 : 0)) * 41px + (i == 4 ? 7px : 0px);
+        x: 6px; y: 6px + (i - (root.folder-mode ? 2 : 0)) * 41px + (i == 4 ? (root.folder-mode ? 7px : 48px) : 0px);
         width: parent.width - 12px; height: 41px;
         border-radius: 9px; background: hit.has-hover && usable ? Theme.hover : transparent;
         opacity: usable ? 1 : 0.45;
@@ -42,10 +44,21 @@ export component CardMenu inherits Rectangle {
             clicked => { if item.op != FileAction.share { root.choose(item.op); } }
         }
     }
+    if !root.folder-mode: Rectangle {
+        x: 6px; y: 170px; width: parent.width - 12px; height: 41px;
+        border-radius: 9px; background: manage.has-hover ? Theme.hover : transparent;
+        Image { x: 11px; width: 21px; height: 21px; source: @image-url("icons/translate.svg"); colorize: Theme.fg; }
+        Text { x: 46px; text: @tr("Remove VOT tracks…"); font-size: 15px; font-weight: 500; color: Theme.fg; }
+        manage := TouchArea {
+            accessible-role: button; accessible-label: @tr("Remove VOT tracks…");
+            mouse-cursor: pointer; clicked => { root.translations(); }
+            accessible-action-default => { root.translations(); }
+        }
+    }
     Rectangle { y: parent.height - 51px; height: 1px; width: parent.width - 32px; background: Theme.line; }
 }
 
-export component FileDialog inherits Rectangle {
+export component FileDialog inherits Modal {
     in property <FileAction> action;
     in property <string> original;
     in property <string> title;
@@ -62,20 +75,22 @@ export component FileDialog inherits Rectangle {
     private property <bool> folder: action == FileAction.move-folder || action == FileAction.rename-folder || action == FileAction.trash-folder;
     private property <bool> moving: action == FileAction.move-file || action == FileAction.move-folder;
     private property <bool> removing: action == FileAction.trash || action == FileAction.trash-folder;
-    private property <bool> creating: action == FileAction.create;
+    in property <bool> install;
+    private property <bool> downloading: action == FileAction.download;
+    private property <bool> creating: action == FileAction.create || downloading;
     private property <bool> editing: creating || action == FileAction.rename || action == FileAction.rename-folder;
     private property <bool> valid: !busy && (!folder || folder-ready) && (!(moving || creating) || can-move)
         && (!editing || (editor.text != "" && (creating || editor.text != title)));
-    background: Theme.overlay;
     TouchArea { clicked => { if !root.busy { root.cancel(); } } }
-    Rectangle {
-        width: 452px; height: root.moving || root.creating ? min(root.creating ? 500px : 460px, parent.height - 44px) : 254px;
+    DialogSurface {
+        progress: root.progress; available-height: parent.height;
+        width: root.downloading ? 504px : 452px; height: root.moving || root.creating ? min(root.creating ? 500px : 460px, parent.height - 44px) : 254px;
         border-radius: 20px; background: Theme.dialog; border-color: Theme.line; border-width: 1px;
         drop-shadow-color: Theme.shadow; drop-shadow-blur: 30px; drop-shadow-offset-y: 8px;
         TouchArea {}
         Text {
             x: 22px; y: 21px; height: 26px; font-size: 19px; font-weight: 650; color: Theme.fg;
-            text: root.folder ? (root.moving ? @tr("Move folder") : root.removing ? @tr("Move folder to trash?") : @tr("Rename folder")) :
+            text: root.downloading ? @tr("Download video") : root.folder ? (root.moving ? @tr("Move folder") : root.removing ? @tr("Move folder to trash?") : @tr("Rename folder")) :
                 root.moving ? @tr("Move video") : root.creating ? @tr("New folder") :
                 root.removing ? @tr("Move video to trash?") : @tr("Rename video");
         }
@@ -97,9 +112,9 @@ export component FileDialog inherits Rectangle {
             visible: root.editing;
             x: 22px; y: root.creating ? 54px : 90px; width: parent.width - 44px; height: 44px; border-radius: 11px;
             background: Theme.bg; border-width: 1px; border-color: editor.has-focus ? Theme.accent : Theme.line;
-            if editor.text == "": Text { x: 12px; font-size: 14px; color: Theme.faint; text: root.creating || root.folder ? @tr("Folder name") : @tr("Video name"); }
+            if editor.text == "": Text { x: 12px; font-size: 14px; color: Theme.faint; text: root.downloading ? @tr("Paste a YouTube or social media link") : root.creating || root.folder ? @tr("Folder name") : @tr("Video name"); }
             Rectangle {
-                x: 12px; width: parent.width - 24px; clip: true;
+                x: 12px; width: parent.width - (root.downloading ? 62px : 24px); clip: true;
                 editor := TextInput {
                     property <length> offset;
                     x: clamp(self.offset,parent.width - self.width,0px);
@@ -119,9 +134,32 @@ export component FileDialog inherits Rectangle {
                     }
                 }
             }
+            if root.downloading: Rectangle {
+                x: parent.width - 40px; width: 36px; height: 36px; border-radius: 9px;
+                background: paste.has-hover ? Theme.hover : transparent;
+                Image {
+                    width: 18px; height: 18px; colorize: Theme.muted;
+                    source: editor.text == "" ? @image-url("icons/paste.svg") : @image-url("icons/clear.svg");
+                }
+                paste := TouchArea {
+                    accessible-role: button;
+                    accessible-label: editor.text == "" ? @tr("Paste link") : @tr("Clear link");
+                    mouse-cursor: pointer; enabled: !root.busy;
+                    function apply() {
+                        editor.focus();
+                        if editor.text == "" { editor.paste(); } else { editor.text = ""; }
+                    }
+                    accessible-action-default => { if self.enabled { self.apply(); } }
+                    clicked => { self.apply(); }
+                }
+            }
+        }
+        if root.downloading: Text {
+            x: 23px; y: 108px; height: 21px; text: @tr("Save to"); color: Theme.muted; font-size: 13px; font-weight: 600;
         }
         if root.moving || root.creating: Rectangle {
-            x: 18px; y: root.creating ? 110px : 84px; width: parent.width - 36px; height: parent.height - self.y - 104px;
+            x: 18px; y: root.downloading ? 137px : root.creating ? 110px : 84px;
+            width: parent.width - 36px; height: parent.height - self.y - (root.downloading ? 124px : 104px);
             background: Theme.bg; border-radius: 13px;
             Rectangle {
                 x: 5px; y: 4px; width: 37px; height: 37px; border-radius: 19px;
@@ -171,13 +209,15 @@ export component FileDialog inherits Rectangle {
             in property <string> current: root.location; changed current => { list.content-y = 0px; }
         }
         Text {
-            x: 22px; y: parent.height - 102px; height: 38px; width: parent.width - 44px;
-            text: root.busy ? @tr("Please wait…") : root.error != "" ? root.error :
+            x: 22px; y: parent.height - (root.downloading ? 122px : 102px); height: root.downloading ? 57px : 38px; width: parent.width - 44px;
+            text: root.busy ? @tr("Please wait…") : root.error != "" ? root.error + (root.downloading && root.install ? " " + @tr("Tools from the official GitHub releases will be verified before use.") : "") :
                 root.creating && !root.can-move ? @tr("This location is read-only. Choose a writable folder.") :
+                root.downloading && root.install ? @tr("Frame will first download the required yt-dlp or Deno tools from their official GitHub releases and verify them.") :
+                root.downloading ? @tr("One public video per link. Only save videos you have permission to download.") :
                 root.action == FileAction.move-folder && !root.can-move ? @tr("Select a different writable folder.") :
                 root.folder && !root.removing ? @tr("This applies to the folder and everything inside it.") :
                 root.action == FileAction.rename ? @tr("The file extension will stay the same.") : "";
-            wrap: word-wrap; overflow: elide; font-size: 13px;
+            wrap: word-wrap; overflow: elide; font-size: 13px; vertical-alignment: center;
             color: root.error == "" ? Theme.muted : Theme.danger;
         }
         Action {
@@ -186,10 +226,58 @@ export component FileDialog inherits Rectangle {
             activated => { root.cancel(); }
         }
         Action {
-            x: parent.width - self.width - 22px; y: parent.height - 61px; width: 206px;
-            label: root.moving ? @tr("Move here") : root.removing ? @tr("Move to trash") : root.creating ? @tr("Create") : @tr("Rename");
+            x: parent.width - self.width - 22px; y: parent.height - 61px; width: root.downloading ? 244px : 206px;
+            label: root.downloading ? (root.install ? @tr("Install and download") : @tr("Download")) : root.moving ? @tr("Move here") : root.removing ? @tr("Move to trash") : root.creating ? @tr("Create") : @tr("Rename");
             primary: true; destructive: root.removing; has-icon: false; usable: root.valid;
             activated => { root.submit(root.moving ? root.location : root.removing ? "" : editor.text); }
+        }
+    }
+}
+
+export component TransferPanel inherits Modal {
+    in property <string> label;
+    in property <int> percent;
+    in property <bool> stopping;
+    callback stop();
+    callback hide();
+    TouchArea { clicked => { root.hide(); } }
+    DialogSurface {
+        progress: root.progress; available-height: parent.height;
+        width: 460px; height: 190px; border-radius: 20px;
+        background: Theme.dialog; border-color: Theme.line; border-width: 1px;
+        drop-shadow-color: Theme.shadow; drop-shadow-blur: 30px; drop-shadow-offset-y: 8px;
+        TouchArea {}
+        Image { x: 24px; y: 25px; width: 24px; height: 24px; source: @image-url("icons/download.svg"); colorize: Theme.fg; }
+        Text {
+            x: 60px; y: 21px; width: 316px; height: 32px; vertical-alignment: center; font-size: 18px; font-weight: 650;
+            color: Theme.fg; overflow: elide;
+            text: root.stopping ? @tr("Cancelling…") : root.label == "" ? @tr("Preparing download…") : root.label;
+        }
+        if root.percent >= 0 && !root.stopping: Text {
+            x: parent.width - self.width - 24px; y: 21px; height: 32px; vertical-alignment: center; color: Theme.muted; text: root.percent + "%";
+        }
+        Rectangle {
+            x: 24px; y: 78px; height: 6px; width: parent.width - 48px;
+            background: Theme.hover; border-radius: 3px; clip: true;
+            if root.percent >= 0: Rectangle {
+                x: 0px; width: parent.width * root.percent / 100;
+                border-radius: 3px; background: Theme.accent;
+                animate width { duration: 140ms; }
+            }
+            if root.percent < 0: Rectangle {
+                width: parent.width * 0.28; border-radius: 3px; background: Theme.accent;
+                x: (parent.width - self.width) * (1 - cos(animation-tick() / 1700ms * 360deg)) / 2;
+            }
+        }
+        Action {
+            x: 24px; y: parent.height - 64px; width: 148px;
+            label: @tr("Cancel"); has-icon: false; usable: !root.stopping;
+            activated => { root.stop(); }
+        }
+        Action {
+            x: parent.width - self.width - 24px; y: parent.height - 64px; width: 220px;
+            label: @tr("Run in background"); primary: true; has-icon: false;
+            activated => { root.hide(); }
         }
     }
 }

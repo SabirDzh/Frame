@@ -39,6 +39,9 @@ msgstr "Звук (M)"
 msgid "Audio track"
 msgstr "Звуковая дорожка"
 
+msgid "Auto"
+msgstr "Авто"
+
 msgid "Autoplay off"
 msgstr "Автовоспроизведение отключено"
 
@@ -159,17 +162,14 @@ msgstr "Диск отключён. Библиотека и история сох
 msgid "Edit"
 msgstr "Изменить"
 
-msgid "Edit  ·  "
-msgstr "Изменить  ·  "
-
 msgid "End of video"
 msgstr "До конца видео"
 
 msgid "Duration"
 msgstr "Длительность"
 
-msgid "Exit full screen and close video"
-msgstr "Выйти из полного экрана и закрыть видео"
+msgid "Exit full screen"
+msgstr "Выйти из полноэкранного режима"
 
 msgid "Longest first"
 msgstr "Сначала длинные"
@@ -200,9 +200,6 @@ msgstr "Вперёд на 5 секунд"
 
 msgid "Frame is up to date"
 msgstr "Установлена последняя версия"
-
-msgid "Frame remembers your position after 5 seconds of preview."
-msgstr "Frame запомнит позицию после 5 секунд превью."
 
 msgid "Frame will install the update and restart. Your library and watch history will be preserved."
 msgstr "Frame установит обновление и перезапустится. Библиотека и история сохранятся."
@@ -237,6 +234,9 @@ msgstr "Корень библиотеки"
 msgid "Light"
 msgstr "Светлая"
 
+msgid "Could not open the library. Check access to the database and restart Frame."
+msgstr "Не удалось открыть библиотеку. Проверьте доступ к базе данных и перезапустите Frame."
+
 msgid "Loading…"
 msgstr "Загрузка…"
 
@@ -248,6 +248,9 @@ msgstr "Развернуть"
 
 msgid "Minimize"
 msgstr "Свернуть"
+
+msgid "Moderate sharpening"
+msgstr "Умеренная резкость"
 
 msgid "Move folder"
 msgstr "Переместить папку"
@@ -279,8 +282,8 @@ msgstr "Выключить звук (M)"
 msgid "New folder"
 msgstr "Новая папка"
 
-msgid "New note  ·  "
-msgstr "Новая заметка  ·  "
+msgid "New note"
+msgstr "Новая заметка"
 
 msgid "Next"
 msgstr "Далее"
@@ -339,14 +342,14 @@ msgstr "ВЫКЛ"
 msgid "Off"
 msgstr "Выкл."
 
-msgid "Only playback in the player updates your history."
-msgstr "Только просмотр в плеере меняет историю."
-
 msgid "Only the selected subtitle text is sent to Yandex. Charges may apply. The key is never saved."
 msgstr "Яндекс получит только текст выбранной дорожки. Перевод может быть платным. Ключ не сохраняется."
 
 msgid "Opening video…"
 msgstr "Открываем видео…"
+
+msgid "Original"
+msgstr "Оригинал"
 
 msgid "Pause"
 msgstr "Пауза"
@@ -383,6 +386,9 @@ msgstr "Подготовка загрузки…"
 
 msgid "Previous video"
 msgstr "Предыдущее видео"
+
+msgid "Quality"
+msgstr "Качество"
 
 msgid "Recent"
 msgstr "Недавние"
@@ -593,3 +599,198 @@ msgstr "Здесь появятся ваши заметки"
 
 msgid "Your version is newer than the latest release"
 msgstr "Ваша версия новее опубликованной"
+
+msgid "Download video"
+msgstr "Скачать видео"
+
+msgid "Download progress"
+msgstr "Ход загрузки"
+
+msgid "Paste a YouTube or social media link"
+msgstr "Вставьте ссылку с YouTube или из соцсети"
+
+msgid "Save to"
+msgstr "Сохранить в папку"
+
+msgid "Frame will first download the required yt-dlp or Deno tools from their official GitHub releases and verify them."
+msgstr "Frame скачает нужные компоненты yt-dlp или Deno из официальных релизов на GitHub и проверит их."
+
+msgid "One public video per link. Only save videos you have permission to download."
+msgstr "Одна ссылка — одно публичное видео. Скачивайте только то, что вам разрешено сохранять."
+
+msgid "Install and download"
+msgstr "Установить и скачать"
+
+msgid "Tools from the official GitHub releases will be verified before use."
+msgstr "Frame проверит компоненты из официальных релизов GitHub."
+
+msgid "Download"
+msgstr "Скачать"
+
+msgid "Cancelling…"
+msgstr "Отмена…"
+
+msgid "Run in background"
+msgstr "В фоновый режим"
+
+msgid "Paste link"
+msgstr "Вставить ссылку"
+
+msgid "Clear link"
+msgstr "Очистить ссылку"
+
+msgid "Return to player"
+msgstr "Вернуться в плеер"
+
+msgid "Queue"
+msgstr "Очередь"
+
+msgid "Expand queue"
+msgstr "Развернуть очередь"
+
+msgid "Collapse queue"
+msgstr "Свернуть очередь"
+
+msgid "Note time"
+msgstr "Время заметки"
+
+msgid "Remove image"
+msgstr "Убрать изображение"
+
+msgid "Open image"
+msgstr "Открыть изображение"
+
+msgid "Attach image"
+msgstr "Прикрепить изображение"
+
+msgid "Bold"
+msgstr "Жирный"
+
+msgid "Italic"
+msgstr "Курсив"
+
+msgid "Strikethrough"
+msgstr "Зачёркнутый"
+
+msgid "Insert timecode"
+msgstr "Вставить таймкод"
+
+msgid "Cancel note"
+msgstr "Отменить"
+
+msgid "Video translation"
+msgstr "Перевод видео"
+
+msgid "VOT · By link"
+msgstr "VOT · По ссылке"
+
+msgid "VOT sends the public link to Yandex. Your local file stays on this device. Choose the same cut of the video."
+msgstr "VOT передаст Яндексу публичную ссылку. Файл останется на устройстве. Выберите ту же версию ролика."
+
+msgid "YouTube or Vimeo link"
+msgstr "Ссылка на YouTube или Vimeo"
+
+msgid "Video language"
+msgstr "Язык видео"
+
+msgid "Translate into"
+msgstr "Язык перевода"
+
+msgid "Get from VOT"
+msgstr "Что получить"
+
+msgid "Voice-over and subtitles"
+msgstr "Озвучка и субтитры"
+
+msgid "Voice-over only"
+msgstr "Только озвучка"
+
+msgid "Subtitles only"
+msgstr "Только субтитры"
+
+msgid "Get translation"
+msgstr "Получить"
+
+msgid "Available tracks are cached for offline playback."
+msgstr "Готовые дорожки сохраняются в кэше для просмотра без сети."
+
+msgid "VOT · Local file"
+msgstr "VOT · С устройства"
+
+msgid "The selected audio with a black screen is shared via Yandex Disk. Anyone with the link can listen until Frame revokes it and trashes the copy."
+msgstr "Яндекс Диск получит звук с чёрным кадром. Запись доступна всем по ссылке, пока Frame не закроет доступ и не переместит копию в корзину."
+
+msgid "No audio track available."
+msgstr "Нет доступной аудиодорожки."
+
+msgid "Yandex Disk OAuth token"
+msgstr "OAuth-токен Яндекс Диска"
+
+msgid "From cache"
+msgstr "Из кэша"
+
+msgid "Send audio"
+msgstr "Отправить звук"
+
+msgid "Export audio…"
+msgstr "Сохранить аудиодорожку…"
+
+msgid "Export audio"
+msgstr "Сохранить аудиодорожку"
+
+msgid "Save audio"
+msgstr "Сохранить"
+
+msgid "The full track is saved locally. Nothing is uploaded."
+msgstr "Вся дорожка сохранится на устройстве без отправки в облако."
+
+msgid "Library folder"
+msgstr "Папка в медиатеке"
+
+msgid "Next to video"
+msgstr "Рядом с видео"
+
+msgid "Choose…"
+msgstr "Выбрать…"
+
+msgid "kbps"
+msgstr "кбит/с"
+
+msgid "AAC and ALAC are saved as M4A. Other supported tracks are saved as MKA."
+msgstr "AAC и ALAC сохраняются в M4A, остальные поддерживаемые дорожки — в MKA."
+
+msgid "Back"
+msgstr "Назад"
+
+msgid "Publisher signature could not be verified. Installation blocked."
+msgstr "Не удалось проверить подпись издателя. Установка заблокирована."
+
+msgid "Remove VOT tracks…"
+msgstr "Удалить перевод VOT…"
+
+msgid "Remove VOT tracks?"
+msgstr "Удалить перевод VOT?"
+
+msgid "Voice-over"
+msgstr "Озвучка"
+
+msgid "This video only, in all languages. The original video and exported files stay on your device."
+msgstr "Только для этого видео, на всех языках. Видео и экспортированные файлы сохранятся."
+
+msgid "Save token on this device"
+msgstr "Сохранить токен на устройстве"
+
+msgid "Retry Disk cleanup"
+msgstr "Очистить Диск"
+
+msgid "Saved token · type to replace"
+msgstr "Токен сохранён · можно заменить"
+
+msgid "Disk cleanup pending. Use the original account to finish."
+msgstr "Очистка Диска не завершена. Нужен токен исходного аккаунта."
+
+msgid "Frame will use your saved token."
+msgstr "Frame использует сохранённый токен."
+
+msgid "Without a saved token, enter it again after a restart to finish Disk cleanup."
+msgstr "Без сохранения токена после сбоя его нужно ввести снова для очистки Диска."

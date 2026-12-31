@@ -19,6 +19,15 @@ use std::{
 const HISTORY_AFTER: Duration = Duration::from_secs(5);
 const SAVE_EVERY: Duration = Duration::from_secs(3);
 
+// A queued clock reading can still be from before a short seek. Allow for frame
+// rounding and time actually played, then trust the clock again if seeking failed.
+fn seek_time_matches(target_ms: i64, time_ms: i64, elapsed: Duration) -> bool {
+    const FRAME_MARGIN_MS: i64 = 40;
+    elapsed >= Duration::from_secs(1)
+        || (-FRAME_MARGIN_MS..=elapsed.as_millis() as i64 + FRAME_MARGIN_MS)
+            .contains(&(time_ms - target_ms))
+}
+
 /// Count only visible playback. Opening the file, waiting for frames, and
 /// seeking across a long interval must not qualify a casual hover for history.
 #[derive(Default)]
@@ -53,6 +62,7 @@ pub struct Hover {
     history: Option<Watch>,
     resumed: bool,
     seek_started: Option<Instant>,
+    seek_serial: i32,
     opened: Instant,
     last: Option<Instant>,
     tracks: PreviewTracks,
@@ -79,7 +89,8 @@ impl Hover {
             .filter(|&p| p > 0 && row.duration_ms.is_none_or(|d| d <= 0 || p < d))
             .unwrap_or(0);
         let mut engine = VlcPlayer::new_card_preview()?;
-        engine.open_file(&source, position)?;
+        let media = player::PreparedMedia::local(&source)?.with_catalog_duration(row.duration_ms);
+        engine.open_prepared(media, position)?;
         Ok(Self {
             id,
             engine,
@@ -88,6 +99,7 @@ impl Hover {
             history: history.then(Watch::default),
             resumed: history && position > 0,
             seek_started: (position > 0).then(Instant::now),
+            seek_serial: 0,
             opened: Instant::now(),
             last: None,
             tracks: PreviewTracks::default(),
@@ -109,6 +121,7 @@ impl Hover {
         }
         self.tracks.audio = self.engine.audio_track() >= 0;
         self.tracks.subtitles = self.engine.subtitle_track() >= 0;
+        self.tracks.caption = self.engine.caption(self.position).into();
     }
 
     pub fn toggle(&mut self, id: i64, control: PreviewControl) {
@@ -135,12 +148,13 @@ impl Hover {
         self.checked_tracks = None;
     }
 
-    pub fn seek(&mut self, id: i64, fraction: f32) {
+    pub fn seek(&mut self, id: i64, fraction: f32, serial: i32) {
         if self.id != id || !fraction.is_finite() || self.length <= 0 || self.last.is_none() {
             return;
         }
         let target = (fraction.clamp(0., 1.) as f64 * self.length as f64).round() as i64;
         self.position = target.min(self.length - 1);
+        self.seek_serial = serial;
         self.engine.seek_ms(self.position);
         self.seek_started = Some(Instant::now());
         if let Some(watch) = &mut self.history {
@@ -154,11 +168,10 @@ impl Hover {
 
     fn observe_position(&mut self, now: Instant) {
         let time = self.engine.position_ms();
-        // VLC may still report the old timestamp immediately after a seek.
         if time < 0
-            || self.seek_started.is_some_and(|t| {
-                now.duration_since(t) < Duration::from_secs(1) && self.position.abs_diff(time) > 750
-            })
+            || self
+                .seek_started
+                .is_some_and(|t| !seek_time_matches(self.position, time, now.duration_since(t)))
         {
             return;
         }
@@ -233,6 +246,7 @@ impl Hover {
             let id = self.id;
             let key = id.to_string();
             let elapsed = self.position as f32 / 1000.;
+            let seek_ack = self.seek_started.is_none().then_some(self.seek_serial);
             let duration = self.length as f32 / 1000.;
             if ui
                 .upgrade_in_event_loop(move |w| {
@@ -242,6 +256,9 @@ impl Hover {
                     w.set_hover_tracks(tracks);
                     w.set_hover_duration(duration);
                     w.set_hover_elapsed(elapsed);
+                    if let Some(serial) = seek_ack {
+                        w.set_hover_seek_ack(serial);
+                    }
                     w.set_hover_image(Image::from_rgba8(frame));
                     w.set_hover_id(key.into());
                     queued.store(false, Ordering::Release);
@@ -260,6 +277,17 @@ mod tests {
     use super::*;
     use local_video_library::{db::FeedQuery, scanner::media_tools::MediaTools};
     use std::{fs, path::Path, process::Command, thread};
+
+    #[test]
+    fn hover_short_seeks_reject_stale_clock_in_both_directions() {
+        let elapsed = Duration::from_millis(60);
+        assert!(!seek_time_matches(3000, 2650, elapsed));
+        assert!(!seek_time_matches(3000, 3350, elapsed));
+        assert!(seek_time_matches(3000, 2980, elapsed));
+        assert!(seek_time_matches(3000, 3060, elapsed));
+        assert!(seek_time_matches(3000, 3350, Duration::from_millis(350)));
+        assert!(seek_time_matches(3000, 8000, Duration::from_secs(1)));
+    }
 
     #[test]
     fn hover_history_counts_playback_and_throttles_writes() {
@@ -470,10 +498,12 @@ mod tests {
         wait(&db, &mut h, |h| h.last.is_some() && h.length > 0);
         assert!(!h.tracks.has_audio && !h.tracks.has_subtitles);
         assert!(h.length.abs_diff(16_000) < 150);
-        h.seek(id + 1, 0.75);
-        h.seek(id, f32::NAN);
+        h.seek(id + 1, 0.75, 1);
+        h.seek(id, f32::NAN, 2);
         assert!(h.seek_started.is_none());
-        h.seek(id, 0.75);
+        assert_eq!(h.seek_serial, 0);
+        h.seek(id, 0.75, 3);
+        assert_eq!(h.seek_serial, 3);
         assert!(h.handoff(id).unwrap().abs_diff(12_000) < 150);
         assert_eq!(h.handoff(id + 1), None);
         wait(&db, &mut h, |h| {
@@ -486,7 +516,7 @@ mod tests {
         wait(&db, &mut h, |h| h.position > 8_350);
         assert_eq!(db.count_feed(&recent).unwrap(), 1);
         assert!(db.position(id).unwrap().unwrap() >= 4_000);
-        h.seek(id, 0.25);
+        h.seek(id, 0.25, 4);
         assert_eq!(h.finish(&db).unwrap(), Some(id));
         drop(db);
         let db = Db::open(&path).unwrap();
@@ -496,7 +526,7 @@ mod tests {
         let mut h = Hover::open(&db, &root, id, false).unwrap();
         wait(&db, &mut h, |h| h.position > 9_750);
         assert!(h.handoff(id).unwrap() > 9_500);
-        h.seek(id, 0.95);
+        h.seek(id, 0.95, 5);
         assert!(h.handoff(id).unwrap() > 12_000);
         wait_for_end(&db, &mut h);
         assert_eq!(h.finish(&db).unwrap(), None);
@@ -508,7 +538,7 @@ mod tests {
             h.last.is_some() && h.seek_started.is_none()
         });
         assert!(h.position.abs_diff(saved) < 1000);
-        h.seek(id, 0.96);
+        h.seek(id, 0.96, 6);
         wait_for_end(&db, &mut h);
         h.finish(&db).unwrap();
         assert_eq!(db.count_feed(&recent).unwrap(), 0);

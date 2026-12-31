@@ -82,42 +82,149 @@ export component IconAction inherits Rectangle {
     hit := TouchArea { mouse-cursor: pointer; clicked => { root.activated(); } }
 }
 
+component SectionLabel inherits HorizontalLayout {
+    in property <int> index;
+    in property <string> label;
+    in property <color> ink;
+    in property <float> emphasis;
+    height: 22px; alignment: center; spacing: 8px;
+    Rectangle {
+        width: 19px;
+        Image {
+            accessible-role: none;
+            width: 19px + 3px * root.emphasis; height: self.width;
+            colorize: root.ink;
+            source: root.index == 0 ? @image-url("icons/grid.svg") :
+                root.index == 1 ? @image-url("icons/folder.svg") : @image-url("icons/history.svg");
+        }
+    }
+    Text {
+        accessible-role: none;
+        text: root.label; color: root.ink; vertical-alignment: center;
+        font-size: 14px; font-weight: 600;
+    }
+}
+
 export component Sections inherits Rectangle {
     in property <int> selected;
+    in property <bool> interactive: true;
     callback switch-to(int);
     height: 42px; border-radius: 21px; background: Theme.panel;
-    private property <length> segment-width: (self.width - 8px) / 3;
-    Rectangle {
-        x: 4px + root.selected * root.segment-width;
-        width: root.segment-width; height: parent.height - 8px; border-radius: self.height / 2;
-        background: Theme.fg;
-        animate x { duration: 150ms; easing: ease-out; }
+    private property <length> segment-width: max(1px, (self.width - 8px) / 3);
+    private property <[string]> labels: [@tr("Feed"), @tr("Folders"), @tr("Recent")];
+    private property <int> origin: -1;
+    private property <bool> dragging;
+    private property <int> pointed: clamp(floor((hit.mouse-x - 4px) / segment-width), 0, 2);
+    private property <length> delta: hit.mouse-x - hit.pressed-x;
+    // Keep the grab point under the cursor. Only animate the approach and
+    // snap, so rapid reversals never queue up behind a running transition.
+    private property <float> anchor: dragging ? origin : selected;
+    private property <float> offset: dragging ? clamp(delta / segment-width, -origin, 2 - origin) : 0;
+    private property <float> position: clamp(anchor + offset, 0, 2);
+    private property <float> lift: dragging ? 1 : 0;
+    animate anchor, lift { duration: root.dragging ? 160ms : 210ms; easing: cubic-bezier(0.18, 0.8, 0.22, 1); }
+    animate offset { duration: root.dragging ? 0ms : 210ms; easing: cubic-bezier(0.18, 0.8, 0.22, 1); }
+
+    pure function weight(index: int) -> float {
+        return clamp(1.75 - 2.5 * abs(root.position - index), 0, 1);
     }
-    for label[i] in [@tr("Feed"), @tr("Folders"), @tr("Recent")]: Rectangle {
-        x: 4px + i * root.segment-width; width: root.segment-width;
-        height: parent.height - 8px; border-radius: self.height / 2;
-        private property <bool> chosen: root.selected == i;
-        background: chosen ? transparent : hit.pressed ? Theme.pressed : hit.has-hover ? Theme.hover : transparent;
-        animate background { duration: Theme.quick; }
-        accessible-role: button;
-        accessible-label: label;
-        accessible-checkable: true; accessible-checked: chosen;
-        accessible-action-default => { root.switch-to(i); }
-        HorizontalLayout {
-            private property <color> ink: parent.chosen ? Theme.bg : hit.has-hover ? Theme.fg : Theme.muted;
-            animate ink { duration: Theme.quick; }
-            height: 20px; alignment: center; spacing: 8px;
-            Image {
-                width: 19px; height: 19px; colorize: parent.ink;
-                source: i == 0 ? @image-url("icons/grid.svg") :
-                    i == 1 ? @image-url("icons/folder.svg") : @image-url("icons/history.svg");
-            }
-            Text {
-                text: label; color: parent.ink; vertical-alignment: center;
-                font-size: 14px; font-weight: 600;
+    public function cancel() -> bool {
+        if root.origin < 0 { return false; }
+        hold.stop();
+        root.dragging = false;
+        root.origin = -1;
+        return true;
+    }
+    changed interactive => { if !self.interactive { self.cancel(); } }
+    hold := Timer {
+        interval: 130ms; running: false;
+        triggered => {
+            self.stop();
+            if root.origin >= 0 && hit.pressed { root.dragging = true; }
+        }
+    }
+
+    Rectangle {
+        x: 4px + root.pointed * root.segment-width;
+        width: root.segment-width; height: parent.height - 8px; border-radius: self.height / 2;
+        background: root.origin >= 0 ? Theme.pressed : Theme.hover;
+        opacity: hit.has-hover && root.pointed != root.selected && !root.dragging ? 1 : 0;
+        animate opacity { duration: Theme.quick; }
+    }
+    // The glass rim extends beyond the track without moving its hit area.
+    lens := Rectangle {
+        x: 4px + (root.position + 0.5) * root.segment-width - self.width / 2;
+        width: root.segment-width + 20px * root.lift;
+        height: parent.height - 8px + 16px * root.lift;
+        border-radius: self.height / 2;
+        if root.lift > 0: Rectangle {
+            border-radius: self.height / 2;
+            opacity: root.lift;
+            drop-shadow-color: Theme.shadow; drop-shadow-blur: 10px; drop-shadow-offset-y: 3px;
+            border-width: 1px; border-color: Theme.light ? #00000028 : #06080ac9;
+            background: Theme.light ?
+                @linear-gradient(180deg, #ffffffed, #ffffffbf 16%, #f6f9ffb8 76%, #d2dae4cc) :
+                @linear-gradient(180deg, #606976bd, #343941b8 16%, #282d35b8 76%, #454e5dc9);
+            Rectangle {
+                width: parent.width - 3px; height: parent.height - 3px; border-radius: self.height / 2;
+                border-width: 1px; border-color: Theme.light ? #ffffffb0 : #c1e0ff20;
+                background: @linear-gradient(180deg, #ffffff36, #ffffff00 12%, #ffffff00 88%, #c2e0ff18);
             }
         }
-        hit := TouchArea { mouse-cursor: pointer; clicked => { root.switch-to(i); } }
+    }
+    for title[i] in root.labels: SectionLabel {
+        x: 4px + i * root.segment-width; width: root.segment-width;
+        index: i; label: title;
+        emphasis: root.weight(i) * root.lift;
+        private property <color> resting: hit.has-hover && root.pointed == i ? Theme.fg : Theme.muted;
+        private property <color> raised: (Theme.light ? #0062c4 : #58b6ff).mix(Theme.fg, root.weight(i));
+        ink: raised.mix(resting, root.lift);
+        animate resting { duration: Theme.quick; }
+        accessible-role: button;
+        accessible-label: title;
+        accessible-checkable: true; accessible-checked: root.selected == i;
+        accessible-action-default => { if root.interactive { root.switch-to(i); } }
+    }
+    // Clip the inverse lettering to the moving fill. A label stays readable
+    // even when a quick click moves the pill halfway across the word.
+    fill := Rectangle {
+        visible: root.lift < 1;
+        x: lens.x; width: lens.width; height: lens.height;
+        border-radius: self.height / 2; clip: true;
+        background: Theme.fg.with-alpha(1 - root.lift);
+        for title[i] in root.labels: SectionLabel {
+            x: 4px + i * root.segment-width - fill.x; width: root.segment-width;
+            index: i; label: title; ink: Theme.bg;
+            visible: root.lift < 0.5;
+            emphasis: root.weight(i) * root.lift;
+        }
+    }
+    hit := TouchArea {
+        enabled: root.interactive;
+        mouse-cursor: root.dragging ? grabbing : pointer;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.cancel {
+                root.cancel();
+            } else if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                root.origin = root.pointed;
+                hold.start();
+            } else if e.button == PointerEventButton.left && e.kind == PointerEventKind.up && root.origin >= 0 {
+                let dragged = root.dragging || abs(root.delta) >= 4px;
+                let target = clamp(round(root.origin + root.delta / root.segment-width), 0, 2);
+                let inside = self.mouse-y >= 0px && self.mouse-y <= self.height && self.mouse-x >= 0px && self.mouse-x <= self.width;
+                root.cancel();
+                if (dragged && target != root.selected && self.mouse-y >= -32px && self.mouse-y <= self.height + 32px)
+                    || (!dragged && inside) {
+                    root.switch-to(target);
+                }
+            }
+        }
+        moved => {
+            if root.origin >= 0 && !root.dragging && abs(root.delta) >= 4px {
+                hold.stop();
+                root.dragging = true;
+            }
+        }
     }
 }
 

@@ -1,0 +1,235 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "common.slint";
+import { VideoData } from "feed.slint";
+import { Scrollbar } from "scrollbar.slint";
+import { PlayerAction, PlayerButton, PlaybackInfo, VideoTime } from "player_controls.slint";
+import { Caption } from "translation.slint";
+
+component QueueList inherits Rectangle {
+    in property <[VideoData]> queue;
+    in property <int> current;
+    in property <string> video-title;
+    in property <string> duration;
+    in property <image> frame;
+    callback choose(string);
+    callback toggle();
+    in property <length> row-height;
+
+    // Keep both neighbors in view when three or more rows fit.
+    function show-current() {
+        list.content-y = -clamp((self.current - (self.height > 2 * self.row-height ? 1 : 0)) * self.row-height, 0px,
+            max(0px, self.queue.length * self.row-height - self.height));
+    }
+    init => { root.show-current(); }
+    changed current => { root.show-current(); }
+    changed height => { root.show-current(); }
+
+    list := ListView {
+        horizontal-scrollbar-policy: always-off;
+        vertical-scrollbar-policy: always-off;
+        for i in root.queue.length: TouchArea {
+            width: list.width; height: root.row-height;
+            private property <bool> selected: i == root.current;
+            private property <VideoData> video: root.queue[i];
+            private property <string> title: selected ? root.video-title : video.title;
+            private property <string> time: selected ? root.duration : video.duration;
+            enabled: selected || video.key != "";
+            mouse-cursor: MouseCursor.pointer;
+            accessible-role: button;
+            accessible-label: @tr("Watch ") + self.title;
+            accessible-action-default => { self.play(); }
+            clicked => { self.play(); }
+            function play() {
+                if self.selected { root.toggle(); }
+                else if self.video.key != "" { root.choose(self.video.key); }
+            }
+            Rectangle {
+                background: parent.pressed ? Theme.pressed : parent.has-hover ? Theme.hover :
+                    parent.selected ? Theme.accent.with-alpha(0.10) : transparent;
+            }
+            if self.selected: Image {
+                x: 10px; width: 14px; height: 14px; colorize: Theme.accent;
+                source: @image-url("icons/resume.svg");
+            }
+            if !self.selected: Text {
+                x: 1px; width: 32px; horizontal-alignment: center;
+                text: i + 1; font-size: 11px; color: Theme.muted; overflow: elide;
+            }
+            thumbnail := Rectangle {
+                private property <image> preview: parent.video.ready ? parent.video.preview : root.frame;
+                private property <string> time: parent.time;
+                x: 34px; width: 88px; height: 50px; border-radius: 6px;
+                background: Theme.line; clip: true;
+                if parent.video.ready || parent.selected: Image {
+                    source: thumbnail.preview;
+                    width: 100%; height: 100%; image-fit: cover;
+                }
+                if parent.time != "": Rectangle {
+                    x: parent.width - self.width - 3px; y: parent.height - 18px;
+                    height: 15px; width: timestamp.preferred-width + 6px;
+                    border-radius: 3px; background: #000000cc;
+                    timestamp := Text {
+                        text: thumbnail.time; font-size: 10px; color: white; font-weight: 600;
+                    }
+                }
+            }
+            Text {
+                x: 134px; width: parent.width - self.x - 18px;
+                text: parent.title; color: Theme.fg; font-size: 13px;
+                font-weight: parent.selected ? 650 : 500;
+                max-lines: 2; wrap: word-wrap; overflow: elide;
+            }
+        }
+    }
+    Scrollbar {
+        x: parent.width - self.width; extent: list.content-height; viewport: list.visible-height;
+        offset <=> list.content-y; auto-hide: true;
+    }
+}
+
+// This is another view of the primary playback session. Closing the queue
+// or restoring the large view never stops, seeks or reopens the video.
+export component PlayerCard inherits Rectangle {
+    in property <image> frame;
+    in property <PlaybackInfo> info;
+    in property <string> caption;
+    in property <string> video-title;
+    in property <string> error;
+    in property <[VideoData]> queue;
+    in property <int> current;
+    in property <length> available-height;
+    in-out property <bool> expanded;
+    callback action(PlayerAction, float);
+    callback choose(string);
+    callback restore();
+    callback focus-library();
+    in property <bool> ready;
+    private property <bool> controls: !info.playing || picture.has-hover || seek.has-hover || seek.pressed;
+    out property <length> picture-height: self.width * 9 / 16;
+    out property <length> collapsed-height: picture-height + 76px;
+    private property <length> row-height: 64px;
+    private property <length> list-height: row-height * min(queue.length,
+        clamp(floor((available-height - collapsed-height) / row-height), 2, 5));
+    private property <float> reveal: expanded ? 1 : 0;
+    animate reveal { duration: root.visible ? 180ms : 0ms; easing: ease-out; }
+    changed visible => { if !self.visible { self.expanded = false; } }
+    changed error => { if self.error != "" { self.expanded = false; } }
+    function toggle() { if self.ready { self.action(PlayerAction.toggle,0); } }
+    function toggle-queue() {
+        if self.queue.length > 0 {
+            self.focus-library();
+            self.expanded = !self.expanded;
+        }
+    }
+    height: collapsed-height + reveal * list-height;
+    border-radius: 12px;
+    background: Theme.light ? white : #212121;
+    drop-shadow-color: Theme.shadow; drop-shadow-blur: 20px; drop-shadow-offset-y: 5px;
+    clip: true;
+    TouchArea { scroll-event(e) => { return accept; } }
+    picture := TouchArea {
+        y: 0px; height: root.picture-height;
+        mouse-cursor: root.ready ? pointer : default;
+        accessible-role: button;
+        accessible-label: root.info.ended ? @tr("Replay (Space)") :
+            root.info.playing ? @tr("Pause (Space)") : @tr("Play (Space)");
+        accessible-action-default => { root.toggle(); }
+        clicked => { root.toggle(); }
+        Rectangle { background: black; }
+        if root.ready: Image {
+            source: root.frame; width: 100%; height: 100%; image-fit: contain;
+        }
+        if !root.ready: Text {
+            text: root.error == "" ? @tr("Opening video…") : root.error;
+            width: parent.width - 40px; horizontal-alignment: center;
+            color: white; font-size: 14px; wrap: word-wrap;
+        }
+        if root.caption != "" && !root.info.ended: Caption {
+            line: root.caption; y: 0px; height: parent.height - (root.controls ? 30px : 0px);
+        }
+        Rectangle {
+            opacity: root.controls || !root.ready ? 1 : 0;
+            visible: root.controls || !root.ready || self.opacity > 0;
+            animate opacity { duration: Theme.quick; }
+            background: root.ready ? #00000075 : transparent;
+            PlayerButton {
+                x: 0px; y: 0px; icon: @image-url("icons/restore.svg");
+                name: @tr("Return to player"); show-tip: false;
+                activate => { root.restore(); }
+            }
+            PlayerButton {
+                x: parent.width - self.width; y: 0px; icon: @image-url("icons/clear.svg");
+                name: @tr("Close video"); show-tip: false;
+                activate => { root.action(PlayerAction.back,0); }
+            }
+            if root.ready: Image {
+                width: 38px; height: self.width;
+                source: root.info.ended ? @image-url("icons/replay.svg") :
+                    root.info.playing ? @image-url("icons/hold.svg") : @image-url("icons/resume.svg");
+            }
+            if root.ready: Text {
+                x: 12px; y: parent.height - 32px; height: 18px; font-size: 12px; color: white;
+                text: (seek.pressed ? VideoTime.timestamp(seek.pointer * root.info.seconds) : root.info.elapsed)
+                    + (root.info.seconds > 0 ? " / " + root.info.duration : "");
+            }
+        }
+    }
+    seek := TouchArea {
+        y: picture.height - self.height; height: 18px;
+        enabled: root.ready && root.info.seconds > 0;
+        private property <float> pointer: clamp(self.mouse-x / self.width,0,1);
+        private property <float> head: self.pressed ? pointer : clamp(root.info.fraction,0,1);
+        accessible-role: slider; accessible-label: @tr("Seek");
+        accessible-value: self.head * 100;
+        accessible-action-increment => { root.action(PlayerAction.skip,5); }
+        accessible-action-decrement => { root.action(PlayerAction.skip,-5); }
+        mouse-cursor: MouseCursor.pointer;
+        pointer-event(e) => {
+            if e.button == PointerEventButton.left && e.kind == PointerEventKind.up {
+                root.action(PlayerAction.seek,self.pointer);
+            }
+        }
+        Rectangle {
+            height: seek.has-hover || seek.pressed ? 5px : 3px;
+            y: parent.height - self.height; background: #00000080;
+            if seek.has-hover: Rectangle { x: 0px; width: parent.width * seek.pointer; background: #ffffff55; }
+            Rectangle { x: 0px; width: parent.width * seek.head; background: Theme.accent; }
+            if root.controls || seek.has-hover: Rectangle {
+                x: parent.width * seek.head - self.width / 2;
+                width: 12px; height: 12px; border-radius: 6px; background: Theme.accent;
+            }
+        }
+    }
+    TouchArea {
+        y: picture.height; height: 76px;
+        mouse-cursor: root.queue.length > 0 ? pointer : default;
+        accessible-role: button;
+        accessible-label: root.expanded ? @tr("Collapse queue") : @tr("Expand queue");
+        accessible-action-default => { root.toggle-queue(); }
+        clicked => { root.toggle-queue(); }
+        Text {
+            x: 16px; y: 12px; height: 21px; width: parent.width - 72px;
+            text: root.video-title; font-size: 14px; font-weight: 600;
+            color: Theme.fg; overflow: elide;
+        }
+        if root.queue.length > 0: Text {
+            x: 16px; y: 37px; height: 18px; color: Theme.muted; font-size: 12px;
+            text: @tr("Queue") + " • " + (root.current + 1) + " / " + root.queue.length;
+        }
+        if root.queue.length > 0: Rectangle {
+            x: parent.width - 56px; width: 40px; height: 40px; border-radius: 20px;
+            background: parent.has-hover ? Theme.hover : transparent;
+            Image {
+                width: 20px; height: 20px; colorize: Theme.fg;
+                source: root.expanded ? @image-url("icons/drop.svg") : @image-url("icons/raise.svg");
+            }
+        }
+    }
+    if root.reveal > 0 && root.list-height > 0px: QueueList {
+        y: root.collapsed-height; height: root.list-height; row-height: root.row-height;
+        queue: root.queue; current: root.current;
+        video-title: root.video-title; duration: root.info.duration; frame: root.frame;
+        choose(key) => { if root.expanded { root.choose(key); } }
+        toggle => { if root.expanded { root.toggle(); } }
+    }
+}

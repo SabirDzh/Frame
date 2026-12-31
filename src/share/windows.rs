@@ -68,17 +68,26 @@ pub fn prepare(path: PathBuf) -> Option<AgileReference<StorageFile>> {
 }
 
 // WinRT anchors the picker to an HWND, not to an individual button.
-pub fn show(window: &Window, file: AgileReference<StorageFile>, _card: Option<(f32, f32)>) -> bool {
+pub fn show(
+    window: &Window,
+    file: AgileReference<StorageFile>,
+    selection: super::Selection,
+    _card: Option<(f32, f32)>,
+) -> bool {
     let Ok(handle) = window.window_handle() else {
         return false;
     };
     let RawWindowHandle::Win32(raw) = handle.as_raw() else {
         return false;
     };
-    present(HWND(raw.hwnd.get() as *mut _), file).is_ok()
+    present(HWND(raw.hwnd.get() as *mut _), file, selection).is_ok()
 }
 
-fn present(hwnd: HWND, file: AgileReference<StorageFile>) -> Result<()> {
+fn present(
+    hwnd: HWND,
+    file: AgileReference<StorageFile>,
+    selection: super::Selection,
+) -> Result<()> {
     let apartment = Apartment::new(RO_INIT_SINGLETHREADED)?;
     REGISTRATION.with(|current| {
         current.take();
@@ -87,18 +96,35 @@ fn present(hwnd: HWND, file: AgileReference<StorageFile>) -> Result<()> {
     // SAFETY: hwnd belongs to this thread and remains alive throughout the
     // synchronous presentation. The registration owns the asynchronous handler.
     let manager: DataTransferManager = unsafe { interop.GetForWindow(hwnd)? };
-    let once = Mutex::new(Some(file));
+    let once = Mutex::new(Some((file, selection)));
     let handler =
         TypedEventHandler::<DataTransferManager, DataRequestedEventArgs>::new(move |_, args| {
             let request = args.ok()?.Request()?;
-            let Some(reference) = once.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+            let Some((reference, selection)) =
+                once.lock().unwrap_or_else(|e| e.into_inner()).take()
+            else {
                 return Ok(());
             };
+            // DataRequested can arrive well after the worker prepared the StorageFile.
+            // Fail closed rather than hand Windows a replacement at the same name.
+            if selection.check().is_err() {
+                request.FailWithDisplayText(&HSTRING::from(tr(
+                    "Файл изменился или недоступен. Выберите видео заново.",
+                    "The file changed or is unavailable. Select the video again.",
+                )))?;
+                return Ok(());
+            }
             let populate = || -> Result<()> {
                 let video = reference.resolve()?;
                 let files = IIterable::<IStorageItem>::from(vec![Some(video.cast()?)]);
                 let data = request.Data()?;
                 data.Properties()?.SetTitle(&video.Name()?)?;
+                if selection.check().is_err() {
+                    return request.FailWithDisplayText(&HSTRING::from(tr(
+                        "Файл изменился или недоступен. Выберите видео заново.",
+                        "The file changed or is unavailable. Select the video again.",
+                    )));
+                }
                 data.SetStorageItems(&files, true)
             };
             if populate().is_err() {

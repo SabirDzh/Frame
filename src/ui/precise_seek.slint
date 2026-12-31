@@ -4,6 +4,7 @@ import { Theme } from "common.slint";
 // The position is provisional until the user presses play. Only the visible
 // interval and a one-tile margin on either side need images.
 export component PreciseSeek inherits Rectangle {
+    in property <bool> active;
     in property <float> duration;
     in property <float> initial;
     in property <int> revision;
@@ -26,7 +27,8 @@ export component PreciseSeek inherits Rectangle {
         keyboard.focus();
         root.load();
     }
-    function load() { root.request-samples(root.at,root.step,root.radius); }
+    function load() { if root.active { root.request-samples(root.at,root.step,root.radius); } }
+    changed active => { if !self.active { settle.stop(); } }
     function shift(seconds:float) { self.at = clamp(seconds,0,self.duration); }
     function choose() { self.finish(true,self.fraction); }
     changed at => { settle.start(); settle.restart(); }

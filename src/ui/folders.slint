@@ -1,3 +1,4 @@
+import { Modal, DialogSurface } from "motion.slint";
 import { ListView } from "std-widgets.slint";
 import { Theme, Action, ScanRing } from "common.slint";
 import { Scrollbar } from "scrollbar.slint";
@@ -82,7 +83,7 @@ export component Breadcrumbs inherits Rectangle {
     }
 }
 
-export component Picker inherits Rectangle {
+export component Picker inherits Modal {
     in property <[string]> entries;
     in property <string> location;
     in property <string> error;
@@ -90,9 +91,9 @@ export component Picker inherits Rectangle {
     callback browse(int);
     callback cancel();
     public function rewind() { dirs.content-y = 0px; }
-    background: #000000a8;
     TouchArea { clicked => { root.cancel(); } }
-    Rectangle {
+    DialogSurface {
+        progress: root.progress; available-height: parent.height;
         background: Theme.dialog; border-color: Theme.line; border-width: 1px; border-radius: 22px;
         width: min(590px,root.width - 64px); height: min(510px,root.height - 78px);
         TouchArea {}

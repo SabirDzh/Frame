@@ -55,6 +55,7 @@ export enum PreviewControl { audio, subtitles }
 export struct PreviewTracks {
     has-audio: bool,
     has-subtitles: bool,
+    caption: string,
     audio: bool,
     subtitles: bool,
 }
@@ -152,9 +153,20 @@ component VideoTile inherits Rectangle {
         if root.video.ready || root.live: Image {
             width: parent.width; height: parent.height;
             source: root.live ? root.hover-image : root.video.preview;
-            // Embedded captions are part of the frame. Keep the whole
-            // image on captioned clips, including when toggling CC.
+            // Keep the entire picture when toggling embedded captions.
             image-fit: root.live && root.tracks.has-subtitles ? contain : cover;
+        }
+        if root.live && root.tracks.caption != "": Rectangle {
+            width: parent.width - 24px; x: 12px;
+            height: min(46px, line.preferred-height + 6px);
+            y: max(0px, parent.height - self.height - 34px);
+            background: #000c; border-radius: 4px; clip: true;
+            line := Text {
+                x: 5px; width: parent.width - 10px;
+                text: root.tracks.caption; color: white; font-size: 13px;
+                horizontal-alignment: center; vertical-alignment: center;
+                wrap: word-wrap; overflow: elide;
+            }
         }
         // A pending thumbnail has only a neutral background. No play
         // overlay is shown before the first frame or over a cached image.
@@ -307,19 +319,27 @@ component VideoTile inherits Rectangle {
 
 export component Feed inherits Rectangle {
     in property <[VideoData]> cards;
+    in property <length> bottom-inset;
     in property <string> hover-id;
     in property <image> hover-image;
     in property <float> hover-duration;
     in property <float> hover-elapsed;
     in property <bool> preview-enabled;
     callback hover-video(string);
-    callback hover-seek(string, float);
+    callback hover-seek(string, float, int);
+    in property <int> hover-seek-ack;
+    // Keep the release position even if a frame from an earlier seek is still queued.
+    private property <int> seek-serial;
+    private property <float> seek-target: -1;
+    private property <float> displayed-time: seek-target >= 0 && seek-serial != hover-seek-ack
+        ? seek-target * hover-duration : hover-elapsed;
     in property <PreviewTracks> hover-tracks;
     callback hover-toggle(string, PreviewControl);
     callback more(VideoData, length, length);
     private property <string> requested;
     function set-hover(key:string) {
         if self.requested != key {
+            self.seek-target = -1;
             self.requested = key;
             self.hover-video(key);
         }
@@ -345,7 +365,10 @@ export component Feed inherits Rectangle {
         vertical-scrollbar-policy: always-off;
         for row[i] in root.folder-rows + root.video-rows: Rectangle {
             width: list.width;
-            height: i < root.folder-rows ? 94px : root.tile-width * 9 / 16 + (Theme.show-paths ? 82px : 64px);
+            // Allow the last row to scroll clear of the floating player.
+            private property <length> row-height: i < root.folder-rows ? 94px :
+                root.tile-width * 9 / 16 + (Theme.show-paths ? 82px : 64px);
+            height: row-height + (i == root.folder-rows + root.video-rows - 1 ? root.bottom-inset : 0px);
             if i < root.folder-rows: Rectangle {
                 for col[j] in min(root.columns,root.folders.length - i * root.columns): FolderTile {
                     x: root.inset + j * (root.tile-width + 20px); y: root.inset;
@@ -358,18 +381,22 @@ export component Feed inherits Rectangle {
             if i >= root.folder-rows: Rectangle {
                 for col[j] in min(root.columns,root.cards.length - (i - root.folder-rows) * root.columns): VideoTile {
                     x: root.inset + j * (root.tile-width + 20px); y: root.inset;
-                    width: root.tile-width; height: parent.height - root.inset;
+                    width: root.tile-width; height: row-height - root.inset;
                     inset: root.inset;
                     video: root.cards[(i - root.folder-rows) * root.columns + j];
                     preview-enabled: root.preview-enabled;
                     hover-id: root.requested == root.hover-id ? root.hover-id : "";
                     hover-image: root.hover-image;
                     hover-duration: root.hover-duration;
-                    hover-elapsed: root.hover-elapsed;
+                    hover-elapsed: root.displayed-time;
                     tracks: root.hover-tracks;
                     toggle(control) => { root.hover-toggle(self.video.key, control); }
                     more(path, x, y) => { root.more(path, x, y); }
-                    seek(fraction) => { root.hover-seek(self.video.key, fraction); }
+                    seek(fraction) => {
+                        root.seek-serial = mod(root.seek-serial, 1000000) + 1;
+                        root.seek-target = fraction;
+                        root.hover-seek(self.video.key, fraction, root.seek-serial);
+                    }
                     hover(key,on) => {
                         if on { root.set-hover(key); }
                         else if key == root.requested { root.set-hover(""); }

@@ -64,6 +64,10 @@ impl Library {
             self.send(move |w| w.invoke_file_result(busy.into(), true));
             return;
         }
+        if matches!(cmd.action, Download | InstallDownload) && cmd.dialog == Download {
+            self.begin_download(&cmd.original, &cmd.value, cmd.action == InstallDownload);
+            return;
+        }
         let worker = self.worker.as_ref();
         if writing
             && (playing || worker.is_none_or(|w| !w.pause_for_playback(Duration::from_secs(2))))
@@ -165,6 +169,10 @@ impl Library {
             {
                 self.destinations(&files, cmd, files.creation_parent(&cmd.original), None)
             }
+            Prepare if cmd.dialog == Download => {
+                self.offer_tools();
+                self.destinations(&files, cmd, files.creation_parent(&cmd.original), None)
+            }
             Browse => self.destinations(&files, cmd, cmd.value.clone(), None),
             Prepare | RenameFolder | MoveFolder | TrashFolder
                 if matches!(cmd.dialog, RenameFolder | MoveFolder | TrashFolder)
@@ -227,7 +235,7 @@ impl Library {
             names.retain(|name| name != source);
         }
         let selectable = match cmd.dialog {
-            FileAction::Create => files.writable(&dir),
+            FileAction::Create | FileAction::Download => files.writable(&dir),
             FileAction::MoveFolder => !same && files.writable(&dir),
             FileAction::MoveFile => !same,
             _ => return Err(ErrorKind::InvalidInput.into()),

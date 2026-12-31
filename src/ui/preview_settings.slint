@@ -73,10 +73,7 @@ export component PreviewSettingsPanel inherits Rectangle {
     callback display(int, int, bool);
     callback updates();
     callback dismiss();
-    width: 444px; height: failed ? 418px : 394px; border-radius: 20px;
-    border-width: 1px; border-color: Theme.line; background: Theme.dialog;
-    drop-shadow-color: Theme.shadow; drop-shadow-blur: 24px; drop-shadow-offset-y: 6px;
-    TouchArea {}
+
     Text {
         x: 21px; y: 17px; height: 26px; text: @tr("Settings");
         font-size: 20px; font-weight: 700; color: Theme.fg;
@@ -118,20 +115,15 @@ export component PreviewSettingsPanel inherits Rectangle {
         checked: root.history;
         activate => { root.save(root.autoplay, !root.history); }
     }
-    Text {
-        x: 21px; y: 301px; width: parent.width - 42px; height: 19px;
-        color: Theme.muted; font-size: 13px;
-        text: root.history ? @tr("Frame remembers your position after 5 seconds of preview.")
-            : @tr("Only playback in the player updates your history.");
-    }
+    Rectangle { y: 305px; height: 1px; width: parent.width - 42px; background: Theme.line; }
     Preference {
-        x: 16px; y: 333px; width: parent.width - 32px;
+        x: 11px; y: 312px; width: parent.width - 22px;
         icon: @image-url("icons/update.svg"); label: @tr("Updates"); link: true;
         version: root.latest == "" ? "Frame " + root.installed : @tr("Available · ") + root.latest;
         badge: root.latest != ""; activate => { root.updates(); }
     }
     if root.failed: Text {
-        x: 20px; y: 383px; height: 20px; font-size: 13px; color: Theme.danger;
+        x: 20px; y: 362px; height: 20px; font-size: 13px; color: Theme.danger;
         text: @tr("Couldn’t save settings. Try again.");
     }
 }

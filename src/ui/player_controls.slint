@@ -6,10 +6,11 @@ export global Speeds {
     out property <int> last: labels.length - 1;
 }
 
-export enum PlayerAction { back, toggle, seek, skip, volume, speed, audio, subtitles, fullscreen, next, previous, autoplay, pip, step, begin-scrub, cancel-scrub, play-at, balance, voice, sleep }
+export enum PlayerAction { back, toggle, seek, skip, volume, speed, audio, subtitles, fullscreen, next, previous, autoplay, pip, dock, step, begin-scrub, cancel-scrub, play-at, balance, voice, sleep, quality, sharpen }
 
 export struct PlaybackOptions {
     balance: bool, voice: bool, can-balance: bool, can-voice: bool, sleep: int,
+    quality: int, sharpen: bool,
 }
 
 export struct PlaybackInfo {

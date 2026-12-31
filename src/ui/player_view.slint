@@ -1,5 +1,6 @@
-import { TimedNote, NoteAction, NotesPanel } from "notes.slint";
-import { TranslationPanel, Caption } from "translation.slint";
+import { Motion } from "motion.slint";
+import { TimedNote, NoteAction, NoteDraft, NoteTools, NotesPanel } from "notes.slint";
+import { TranslationPanel, Caption, ExportPanel } from "translation.slint";
 import { EndActions } from "end_actions.slint";
 import { VideoData } from "feed.slint";
 import { FollowingPanel } from "following.slint";
@@ -20,7 +21,9 @@ export component PlayerView inherits Rectangle {
     in property <bool> has-frame;
     in property <bool> has-next;
     in property <bool> has-previous;
-    in property <[VideoData]> following;
+    in property <[VideoData]> queue;
+    in property <int> first-following;
+    private property <bool> has-following: queue.length > first-following;
     callback play-following(string);
     private property <bool> catalog;
     private property <length> panel-height: self.height * 0.68;
@@ -32,8 +35,13 @@ export component PlayerView inherits Rectangle {
     }
     private property <float> toolbar: showing ? 1 : 0;
     animate toolbar { duration: root.showing ? 110ms : 190ms; }
-    private property <float> transport-opacity: clamp(1 - 2.2 * reveal, 0, 1);
+    in property <float> dock-progress;
+    private property <float> controls-opacity: clamp(1 - 4 * dock-progress, 0, 1);
+    private property <float> transport-opacity: clamp(1 - 2.2 * reveal, 0, 1) * controls-opacity;
     in property <bool> full;
+    private property <PlayerAction> fullscreen-action: full ? PlayerAction.dock : PlayerAction.fullscreen;
+    private property <float> full-reveal: full ? 1 : 0;
+    animate full-reveal { duration: 180ms; easing: ease-out; }
     in property <length> title-inset;
     in property <string> error;
     in property <[string]> audio-tracks;
@@ -44,7 +52,7 @@ export component PlayerView inherits Rectangle {
     in property <string> notes-error;
     in property <bool> notes-busy;
     in property <int> notes-revision;
-    callback note(NoteAction, string, string);
+    callback note(NoteAction, string, NoteDraft);
     callback share();
     in property <[string]> sources;
     in property <string> translation-status;
@@ -54,15 +62,33 @@ export component PlayerView inherits Rectangle {
     public function close-notes() {
         if self.taking-notes {
             self.editing-note = "";
-            self.note(NoteAction.close,"","");
+            NoteTools.reset();
+            self.note(NoteAction.close,"",{});
             self.page = Page.closed;
             keys.focus();
             self.wake();
         }
     }
-    out property <bool> translating: root.page == Page.translate;
+    out property <bool> exporting: root.page == Page.export-audio;
+    out property <bool> translating: root.page == Page.translate || root.exporting;
+    in property <string> export-folder;
+    in property <string> folder-error;
+    callback choose-export-folder(bool);
+    callback export-audio(int,int);
     callback inspect-captions();
     callback translate-captions(int,string,string);
+    in property <[string]> disk-tracks;
+    in property <bool> disk-saved;
+    in property <bool> disk-pending;
+    in property <bool> disk-busy;
+    in property <string> disk-status;
+    in property <bool> confirming-removal;
+    callback remove-tracks();
+    callback forget-disk();
+    callback clean-disk(string,bool);
+    callback translate-disk(int,string,string,int,string,bool);
+    in property <string> vot-link;
+    callback translate-link(string,string,string,int);
     callback cancel-translation();
 
     public function finish-translation() {
@@ -80,6 +106,7 @@ export component PlayerView inherits Rectangle {
     private property <float> initial-seek;
     callback action(PlayerAction, float);
     private property <Page> page: Page.closed;
+    private property <Page> last-menu: Page.settings;
     private property <bool> zoomed;
     private property <bool> crop: zoomed && !full;
     private property <float> aspect: max(1, frame.width) / max(1, frame.height);
@@ -92,6 +119,7 @@ export component PlayerView inherits Rectangle {
     private property <bool> pulse;
     private property <bool> pause-mark;
     private property <bool> has-chapter: info.chapter >= 0 && info.chapter < chapters.length;
+    border-radius: 12px * dock-progress;
     background: #101010;
     private property <string> message;
     public function notice(text: string) {
@@ -112,6 +140,7 @@ export component PlayerView inherits Rectangle {
         self.wake();
     }
     public function deactivate() {
+        if self.taking-notes { NoteTools.reset(); }
         self.editing-note = "";
         self.message = "";
         hide-message.stop();
@@ -132,7 +161,7 @@ export component PlayerView inherits Rectangle {
     function set-catalog(show: bool) {
         delay.stop();
         root.pulse = false;
-        root.catalog = show && root.ready && root.following.length > 0;
+        root.catalog = show && root.ready && root.has-following;
         keys.focus();
         root.wake();
     }
@@ -159,6 +188,7 @@ export component PlayerView inherits Rectangle {
         }
     }
     changed page => {
+        if menu.open { self.last-menu = self.page; }
         if self.visible && self.page == Page.closed { self.wake(); }
         if self.visible && self.translating { delay.stop(); self.inspect-captions(); }
     }
@@ -182,6 +212,7 @@ export component PlayerView inherits Rectangle {
     }
     keys := PlayerKeys {
         active: root.visible && !root.translating && !root.taking-notes && !root.refining;
+        fullscreen-action: root.fullscreen-action;
         info: root.info;
         audio-count: root.audio-tracks.length;
         sub-count: root.subtitle-tracks.length;
@@ -203,6 +234,7 @@ export component PlayerView inherits Rectangle {
     canvas := Rectangle {
         x: 0px; y: 0px; width: root.width; height: root.height;
         background: black;
+        border-radius: root.border-radius;
         clip: true;
         private property <bool> sides: self.width > self.height * root.aspect;
         private property <length> gap: sides ? (self.width - self.height * root.aspect) / 2
@@ -235,7 +267,7 @@ export component PlayerView inherits Rectangle {
         }
         picture := TouchArea {
             scroll-event(e) => {
-                if root.page == Page.closed && root.ready && e.delta-y < 0px && root.following.length > 0 {
+                if root.page == Page.closed && root.ready && e.delta-y < 0px && root.has-following {
                     root.set-catalog(true);
                     return accept;
                 }
@@ -270,7 +302,8 @@ export component PlayerView inherits Rectangle {
         }
         overlay := Rectangle {
             opacity: root.toolbar * root.transport-opacity; visible: self.opacity > 0 && !root.refining;
-            if root.full: Rectangle {
+            if root.full-reveal > 0: Rectangle {
+                opacity: root.full-reveal;
                 height: 136px; y: 0px;
                 background: @linear-gradient(180deg,#00000099,#00000000);
                 Text {
@@ -301,6 +334,7 @@ export component PlayerView inherits Rectangle {
             // transport controls and leaves the entire timeline draggable.
             tools := TouchArea {
                 visible: root.full && root.ready && root.page == Page.closed && !root.catalog;
+                opacity: root.full-reveal;
                 width: 104px; height: 40px;
                 x: parent.width - self.width - 12px; y: parent.height - 122px;
                 pointer-event(e) => { if e.kind == PointerEventKind.move { root.wake(); } }
@@ -308,7 +342,7 @@ export component PlayerView inherits Rectangle {
                 PlayerButton {
                     x: 8px; align-right: true; icon: @image-url("icons/notes.svg"); name: @tr("Notes");
                     activate => {
-                        delay.stop(); root.page = Page.notes; root.note(NoteAction.open,"","");
+                        delay.stop(); NoteTools.reset(); root.page = Page.notes; root.note(NoteAction.open,"",{});
                     }
                 }
                 PlayerButton {
@@ -364,7 +398,7 @@ export component PlayerView inherits Rectangle {
                 }
                 buttons := Rectangle {
                     visible: !root.taking-notes;
-                    width: root.full ? 200px : 248px; height: 40px;
+                    width: 248px - 48px * root.full-reveal; height: 40px;
                     x: parent.width - self.width - 12px; y: 2px;
                     background: #00000064; border-radius: 20px;
                     PlayerButton {
@@ -406,7 +440,8 @@ export component PlayerView inherits Rectangle {
                             Text { text: "HD"; color: white; font-size: 8px; font-weight: 800; }
                         }
                     }
-                    if !root.full: PlayerButton {
+                    if !root.full && root.full-reveal < 0.15: PlayerButton {
+                        opacity: 1 - root.full-reveal / 0.15;
                         x: 152px; name: root.zoomed ? @tr("Fit video") : @tr("Fill window and crop");
                         align-right: true;
                         icon: root.zoomed ? @image-url("icons/window.svg") : @image-url("icons/theater.svg");
@@ -414,9 +449,9 @@ export component PlayerView inherits Rectangle {
                     }
                     PlayerButton {
                         x: buttons.width - 48px; align-right: true;
-                        name: root.full ? @tr("Exit full screen and close video") : @tr("Full screen (F)");
+                        name: root.full ? @tr("Exit full screen") : @tr("Full screen (F)");
                         icon: root.full ? @image-url("icons/shrink.svg") : @image-url("icons/expand.svg");
-                        activate => { root.do(root.full ? PlayerAction.back : PlayerAction.fullscreen,0); }
+                        activate => { root.do(root.fullscreen-action,0); }
                     }
                 }
             }
@@ -437,59 +472,101 @@ export component PlayerView inherits Rectangle {
         }
     }
     if root.ready && (root.catalog || root.reveal > 0): FollowingPanel {
-        cards: root.following; progress: root.reveal; panel-height: root.panel-height;
+        cards: root.queue; first: root.first-following; progress: root.reveal; panel-height: root.panel-height;
         opened: root.catalog;
         dismiss => { root.set-catalog(false); }
         choose(key) => { root.set-catalog(false); root.play-following(key); }
     }
     toggle-list := PlayerButton {
         y: parent.height - 48px - root.rise - 12px * root.reveal;
-        visible: root.ready && root.following.length > 0 && root.toolbar > 0 &&
+        visible: root.ready && root.has-following && root.toolbar > 0 &&
             (root.catalog || root.reveal > 0 || clock.x + clock.width + 24px < parent.width / 2 - 20px);
-        opacity: root.toolbar;
+        opacity: root.toolbar * root.controls-opacity;
         standalone: true;
         icon: root.reveal > 0.62 ? @image-url("icons/drop.svg") : @image-url("icons/raise.svg");
         name: root.catalog ? @tr("Collapse (Esc)") : @tr("Up next in this folder");
         show-tip: false;
         activate => { root.set-catalog(!root.catalog); }
     }
-    if root.refining && root.ready: PreciseSeek {
-        initial: root.initial-seek; duration: root.info.seconds;
-        revision: root.preview-revision; chapters: root.chapters;
-        preview(s,tolerance,rev) => { return root.preview(s,tolerance,rev); }
-        request-samples(s,step,radius) => { root.request-samples(s,step,radius); }
-        finish(play,fraction) => {
-            root.refining = false;
-            root.request-samples(-1,0,0);
-            root.do(play ? PlayerAction.play-at : PlayerAction.cancel-scrub, fraction);
+    seek-motion := Motion {
+        open: root.refining && root.ready; enter-duration: 110ms;
+        interrupted: !root.visible || !root.ready;
+        if seek-motion.present: PreciseSeek {
+            active: seek-motion.open; opacity: seek-motion.progress;
+            initial: root.initial-seek; duration: root.info.seconds;
+            revision: root.preview-revision; chapters: root.chapters;
+            preview(s,tolerance,rev) => { return root.preview(s,tolerance,rev); }
+            request-samples(s,step,radius) => { root.request-samples(s,step,radius); }
+            finish(play,fraction) => {
+                root.refining = false;
+                root.request-samples(-1,0,0);
+                root.do(play ? PlayerAction.play-at : PlayerAction.cancel-scrub, fraction);
+            }
         }
     }
-    if root.translating: TranslationPanel {
-        sources: root.sources; busy: root.translation-busy; status: root.translation-status;
-        submit(index,lang,key) => { root.translate-captions(index,lang,key); }
-        cancel => { root.cancel-translation(); root.finish-translation(); }
+    export-motion := Motion {
+        open: root.exporting; interrupted: !root.visible || root.page != Page.closed;
+        if export-motion.present: ExportPanel {
+            progress: export-motion.progress;
+            tracks: root.disk-tracks; preferred: root.info.audio;
+            busy: root.translation-busy; status: root.translation-status;
+            folder: root.export-folder; folder-error: root.folder-error;
+            choose(reset) => { root.choose-export-folder(reset); }
+            save(i,kbps) => { root.export-audio(i,kbps); }
+            cancel => { root.cancel-translation(); root.finish-translation(); }
+        }
     }
-    if root.taking-notes: NotesPanel {
-        entries: root.video-notes; current-time: root.note-time;
-        edit-key <=> root.editing-note;
-        error: root.notes-error; busy: root.notes-busy; revision: root.notes-revision;
-        note(op,key,body) => { root.note(op,key,body); }
-        close-panel => { root.close-notes(); }
+    translation-motion := Motion {
+        open: root.page == Page.translate; interrupted: !root.visible || root.page != Page.closed;
+        if translation-motion.present: TranslationPanel {
+            progress: translation-motion.progress;
+            restore-focus: translation-motion.open && !root.confirming-removal;
+            sources: root.sources; busy: root.translation-busy; status: root.translation-status;
+            disk-tracks: root.disk-tracks;
+            disk-saved: root.disk-saved; disk-pending: root.disk-pending;
+            disk-busy: root.disk-busy; disk-status: root.disk-status;
+            remove-tracks => { root.remove-tracks(); }
+            forget-disk => { root.forget-disk(); }
+            clean-disk(auth,remember) => { root.clean-disk(auth,remember); }
+            translate-disk(track,from,to,mode,auth,remember) => { root.translate-disk(track,from,to,mode,auth,remember); }
+            vot-link: root.vot-link;
+            translate-link(link,from,to,mode) => { root.translate-link(link,from,to,mode); }
+            submit(index,lang,key) => { root.translate-captions(index,lang,key); }
+            cancel => { root.cancel-translation(); root.finish-translation(); }
+        }
     }
-    if root.page != Page.closed && !root.translating && !root.taking-notes: TouchArea {
-            clicked => { root.page = Page.closed; root.wake(); }
-            PlayerMenu {
-                x: root.page == Page.chapters ? 12px : parent.width - self.width - 12px;
-                y: parent.height - 64px - self.height;
-                available-height: parent.height - 76px - root.title-inset;
-                page <=> root.page; info: root.info; options: root.options; lighting <=> root.lighting;
-                has-next: root.has-next; chapters: root.chapters;
-                audio-tracks: root.audio-tracks; subtitle-tracks: root.subtitle-tracks;
-                action(op,v) => {
-                    if op == PlayerAction.balance || op == PlayerAction.voice { root.action(op,v); }
-                    else { root.do(op,v); }
-                }
+    notes-motion := Motion {
+        open: root.taking-notes; interrupted: !root.visible || root.page != Page.closed;
+        if notes-motion.present: NotesPanel {
+            active: notes-motion.open; progress: notes-motion.progress;
+            entries: root.video-notes; current-time: root.note-time;
+            edit-key <=> root.editing-note;
+            error: root.notes-error; busy: root.notes-busy; revision: root.notes-revision;
+            note(op,key,body) => { root.note(op,key,body); }
+            close-panel => { root.close-notes(); }
+        }
+    }
+    menu := Motion {
+        open: root.page != Page.closed && !root.translating && !root.taking-notes;
+        compact: true; interrupted: !root.visible || root.translating || root.taking-notes;
+        TouchArea { clicked => { root.page = Page.closed; root.wake(); } }
+        if menu.present: PlayerMenu {
+            x: self.page == Page.chapters ? 12px : parent.width - self.width - 12px;
+            y: parent.height - 64px - self.height + menu.travel;
+            opacity: menu.progress;
+            transform-origin: { x: self.page == Page.chapters ? 12px : self.width - 60px, y: self.height };
+            transform-scale: 0.98 + 0.02 * menu.progress;
+            available-height: parent.height - 76px - root.title-inset;
+            page: menu.open ? root.page : root.last-menu;
+            navigate(next) => { root.page = next; }
+            info: root.info; options: root.options; lighting <=> root.lighting;
+            has-next: root.has-next; chapters: root.chapters;
+            audio-tracks: root.audio-tracks; subtitle-tracks: root.subtitle-tracks;
+            action(op,v) => {
+                if op == PlayerAction.balance || op == PlayerAction.voice || op == PlayerAction.sharpen { root.action(op,v); }
+                else { root.do(op,v); }
             }
+        }
     }
     if root.message != "": Rectangle {
         y: max(root.title-inset, 60px); height: 40px;

@@ -30,24 +30,33 @@ use std::sync::mpsc;
 
 enum Request {
     Play(i64),
+    FrameReady,
+    Catalog(library::catalog::Scope, Box<library::catalog::Response>),
     Note(playback::notes::Event),
     Translation(translation::Event),
-    FollowingPage(u64, usize),
-    FollowingPreview(u64, i64, String),
+    RemoveVot(u64, String, bool, bool, bool),
+    VotRemoved(u64, i64, bool, bool, Result<usize, &'static str>),
+    FollowingPage(u64, usize, std::sync::Weak<()>),
+    FollowingPreview(u64, i64, std::sync::Weak<str>),
     PlayFollowing(u64, i64),
     Hover(Option<i64>),
-    HoverSeek(i64, f32),
+    HoverSeek(i64, f32, i32),
     HoverToggle(i64, PreviewControl),
     PreviewSettings(PreviewSettings),
     Display(DisplaySettings),
     Manage(library::manage::Command),
+    Downloaded(Box<library::download::Finish>),
+    CancelDownload,
     Rescan,
     Control(PlayerAction, f32),
     Backdrop(bool),
+    Viewport(u32, u32),
+    CompactOutput(bool),
+    PipOutput(Option<(u32, u32)>),
     Filter(FeedQuery),
-    Page(u64, usize),
-    Reorder(u64, Vec<usize>),
-    Preview(u64, i64, String),
+    Page(u64, usize, std::sync::Weak<()>),
+    Reorder(u64, Vec<(usize, std::sync::Weak<()>)>),
+    Preview(u64, i64, std::sync::Weak<str>),
     Prioritize(u64, i64),
     Refresh(u64, i64),
     Index(u64, IndexEvent),
@@ -104,7 +113,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     isolate_vlc_plugins()?;
-    let paths = AppPaths::resolve()?;
     // Let AppKit keep the traffic lights, dragging, and native fullscreen.
     // The content view, including video, extends behind the transparent bar.
     #[cfg(target_os = "macos")]
@@ -123,7 +131,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     window.set_windows_controls(cfg!(windows));
     let (tx, rx) = mpsc::channel::<Request>();
     window.set_cards(ModelRc::new(Cards::new(tx.clone())));
-    window.set_following(ModelRc::new(Cards::following(tx.clone())));
+    window.set_queue(ModelRc::new(Cards::following(tx.clone())));
     let weak = window.as_weak();
     window.on_play_following(move |key| {
         if let (Some(w), Ok(id)) = (weak.upgrade(), key.parse::<i64>()) {
@@ -135,9 +143,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = hover.send(Request::Hover(key.parse().ok()));
     });
     let seek = tx.clone();
-    window.on_hover_seek(move |key, fraction| {
+    window.on_hover_seek(move |key, fraction, serial| {
         if let Ok(id) = key.parse() {
-            let _ = seek.send(Request::HoverSeek(id, fraction));
+            let _ = seek.send(Request::HoverSeek(id, fraction, serial));
         }
     });
     let toggle = tx.clone();
@@ -157,17 +165,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     window.on_rescan(move || {
         let _ = rescan.send(Request::Rescan);
     });
+    let output = tx.clone();
+    window.on_viewport(move |w, h| {
+        if w > 0 && h > 0 {
+            let _ = output.send(Request::Viewport(w as u32, h as u32));
+        }
+    });
     let play = tx.clone();
+    let view = window.as_weak();
     window.on_play(move |key| {
+        if let Some(ui) = view.upgrade() {
+            let size = ui.window().size();
+            ui.invoke_viewport(size.width as i32, size.height as i32);
+        }
         if let Ok(id) = key.parse::<i64>() {
             let _ = play.send(Request::Play(id));
         }
     });
     let mini = MiniWindow::new()?;
     library::manage::bind(&window, tx.clone());
+    let cancel = tx.clone();
+    window.on_cancel_download(move || {
+        let _ = cancel.send(Request::CancelDownload);
+    });
     playback::notes::bind(&window, tx.clone());
     translation::bind(&window, tx.clone());
     surfaces::bind(&window, &mini, tx.clone());
+    let output = tx.clone();
+    window.on_compact_output(move |compact| {
+        let _ = output.send(Request::CompactOutput(compact));
+    });
+    let output = tx.clone();
+    mini.on_output_size(move |width, height| {
+        let pixels = (width > 0 && height > 0).then_some((width as u32, height as u32));
+        let _ = output.send(Request::PipOutput(pixels));
+    });
     let backdrop = tx.clone();
     window.on_backdrop_needed(move |needed| {
         let _ = backdrop.send(Request::Backdrop(needed));
@@ -200,8 +232,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = check.send(Request::Check);
     });
 
-    let library = library::Library::open(paths, tx.clone(), window.as_weak())?;
-    apply_display(&window, library.display)?;
+    apply_display(&window, DisplaySettings::default())?;
+    window.set_opening_library(true);
     let display = tx.clone();
     let weak = window.as_weak();
     window.on_save_display(move |language, theme, show_paths| {
@@ -216,14 +248,54 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             w.set_preview_settings_error(failed);
         }
     });
+    let updater = updates::bind(&window);
+    window.show()?;
+    // Opening the registry can migrate the entire old catalogue. Leave the
+    // event loop free to paint, resize or close the shell in the meantime.
+    let weak = window.as_weak();
+    let requests = tx.clone();
+    let (wake, ready) = mpsc::channel();
+    let close = wake.clone();
     let service = std::thread::Builder::new()
         .name("library-views".into())
-        .spawn(move || library.run(rx))?;
+        .spawn(move || -> Result<(), String> {
+            let opened = AppPaths::resolve()
+                .map_err(|e| e.to_string())
+                .and_then(|paths| {
+                    library::Library::open(paths, requests, weak.clone()).map_err(|e| e.to_string())
+                });
+            let library = opened.inspect_err(|_| {
+                let _ = weak.upgrade_in_event_loop(|w| w.set_open_failed(true));
+            })?;
+            let display = library.display;
+            if weak
+                .upgrade_in_event_loop(move |w| {
+                    let ok = apply_display(&w, display).is_ok();
+                    if ok {
+                        w.set_opening_library(false);
+                        updates::startup(&w);
+                    } else {
+                        w.set_open_failed(true);
+                    }
+                    let _ = wake.send(ok);
+                })
+                .is_ok()
+                && ready.recv() == Ok(true)
+            {
+                library.run(rx);
+            }
+            Ok(())
+        })?;
+    // A damaged catalogue must not prevent recovery of a temporary Disk share.
+    translation::maintenance(&window);
     let _events = volume_events::listen(tx.clone());
-    let updater = updates::bind(&window);
-    let result = window.run();
+    let result = slint::run_event_loop();
+    // Closing before the settings callback runs must also release the worker.
+    let _ = close.send(false);
     let _ = tx.send(Request::Quit);
-    service.join().map_err(|_| "Library thread panicked")?;
+    let library_result = service.join();
+    translation::finish_background_jobs();
+    library_result.map_err(|_| "Library thread panicked")??;
     result?;
     updater.shutdown()?;
     Ok(())
@@ -244,6 +316,9 @@ mod tests {
         // Advance the frame clock explicitly so no animation depends on host load.
         struct TestPlatform(Rc<std::cell::Cell<u64>>, Rc<std::cell::RefCell<String>>);
         impl Platform for TestPlatform {
+            fn clipboard_text(&self, _: platform::Clipboard) -> Option<String> {
+                Some(self.1.borrow().clone())
+            }
             fn set_clipboard_text(&self, text: &str, _: platform::Clipboard) {
                 *self.1.borrow_mut() = text.to_string();
             }
@@ -308,6 +383,53 @@ mod tests {
         click(938., 172.);
         assert!(!ui.get_paused());
 
+        check_overlay_motion(&ui, &advance, &click);
+
+        // Download to a chosen folder, return to the feed, reopen and cancel.
+        let weak = ui.as_weak();
+        ui.on_manage(move |op, _, path, value| {
+            let w = weak.unwrap();
+            match op {
+                super::FileAction::Prepare => {
+                    w.set_selectable_destination(true);
+                    w.set_destination("Загрузки".into());
+                    w.set_download_install(true);
+                    w.invoke_folders_ready();
+                }
+                super::FileAction::InstallDownload => {
+                    assert_eq!(path, "Загрузки");
+                    assert_eq!(value, "https://youtu.be/abcd");
+                    w.invoke_download_started();
+                }
+                _ => panic!("unexpected download command"),
+            }
+        });
+        let weak = ui.as_weak();
+        ui.on_cancel_download(move || weak.unwrap().invoke_download_finished("".into(), false));
+        click(1061., 57.);
+        advance(20);
+        assert_eq!(ui.get_file_dialog(), super::FileAction::Download);
+        for c in "https://youtu.be/typed".chars() {
+            window.dispatch_event(WindowEvent::KeyPressed {
+                text: c.to_string().into(),
+            });
+            window.dispatch_event(WindowEvent::KeyReleased {
+                text: c.to_string().into(),
+            });
+        }
+        click(818., 232.); // Clear the typed URL.
+        *clipboard.borrow_mut() = "https://youtu.be/abcd".into();
+        click(818., 232.); // Paste without a keyboard shortcut.
+        click(723., 615.);
+        advance(20);
+        assert!(ui.get_download_active() && ui.get_download_open());
+        click(715., 455.);
+        assert!(!ui.get_download_open() && ui.get_download_active());
+        click(1061., 57.);
+        assert!(ui.get_download_open());
+        click(460., 455.);
+        assert!(!ui.get_download_open() && !ui.get_download_active());
+        assert_eq!(ui.get_file_dialog(), super::FileAction::Idle);
         let searches = Rc::new(std::cell::RefCell::new(Vec::new()));
         let events = searches.clone();
         let last_order = Rc::new(std::cell::Cell::new(super::SortOrder::Date));
@@ -346,6 +468,7 @@ mod tests {
             click(x, 118.);
             assert_eq!(ui.get_section(), section);
         }
+        check_section_drag(&ui, &advance, || searches.borrow().len());
         click(1080., 172.);
         click(1050., 270.);
         use super::SortOrder;
@@ -396,11 +519,11 @@ mod tests {
             (1, 1, true)
         );
         assert!(window.take_snapshot().unwrap().as_slice()[0].r < 40);
-        click(970., 442.);
+        click(970., 421.);
         assert!(ui.get_updates_open());
         click(773., 117.);
         assert!(ui.get_preview_settings_open() && !ui.get_updates_open());
-        click(970., 442.);
+        click(970., 421.);
         click(945., 377.);
         assert!(ui.get_checking_updates());
         click(945., 377.); // A second click while busy is ignored.
@@ -456,12 +579,207 @@ mod tests {
         ui.set_source_name("".into());
         click(663., 58.);
         assert!(ui.get_preview_settings_open());
-        click(550., 442.);
+        click(550., 421.);
         assert!(ui.get_updates_open());
         click(707., 117.);
         assert!(!ui.get_updates_open());
         check_player_layout(&ui, advance);
         ui.hide().unwrap();
+    }
+
+    fn check_overlay_motion(
+        ui: &super::AppWindow,
+        advance: &impl Fn(u64),
+        click: &impl Fn(f32, f32),
+    ) {
+        use slint::{
+            ComponentHandle,
+            platform::{Key, WindowEvent},
+        };
+        let window = ui.window();
+        let sample = |delay, x: usize, y: usize| {
+            advance(delay);
+            window.take_snapshot().unwrap().as_slice()[y * 1220 + x].r
+        };
+        let escape = || {
+            window.dispatch_event(WindowEvent::KeyPressed {
+                text: Key::Escape.into(),
+            });
+            window.dispatch_event(WindowEvent::KeyReleased {
+                text: Key::Escape.into(),
+            });
+        };
+
+        // The selected theme segment must actually fade in and out.
+        let header = |delay| sample(delay, 981, 211);
+        let idle = header(250);
+        click(1113., 58.);
+        let _ = header(1);
+        let opening = header(35);
+        let shown = header(200);
+        assert!(
+            idle < opening && opening < shown,
+            "{idle} → {opening} → {shown}"
+        );
+        // The panel background must remain opaque throughout both page changes.
+        let panel = |delay| sample(delay, 1030, 120);
+        let background = panel(0);
+        click(970., 421.);
+        assert!(ui.get_updates_open());
+        assert_eq!(panel(1), background);
+        assert_eq!(panel(80), background);
+        click(773., 117.);
+        assert!(ui.get_preview_settings_open());
+        assert_eq!(panel(1), background);
+        assert_eq!(header(200), shown);
+        click(1156., 117.);
+        assert!(!ui.get_preview_settings_open());
+        let first = header(1);
+        let closing = header(28);
+        assert!(
+            idle < closing && closing < shown,
+            "{shown} → {first} → {closing} → {idle}"
+        );
+        assert_eq!(header(140), idle);
+
+        // The folder picker dims the library, then releases input immediately
+        // on Escape, even if its exit has not finished painting.
+        let backdrop = |delay| sample(delay, 64, 680);
+        let clear = backdrop(0);
+        click(1165., 58.);
+        assert!(ui.get_choosing());
+        let _ = backdrop(1);
+        let dimming = backdrop(45);
+        let dimmed = backdrop(200);
+        assert!(
+            clear > dimming && dimming > dimmed,
+            "{clear} → {dimming} → {dimmed}"
+        );
+        escape();
+        assert!(!ui.get_choosing());
+        let _ = backdrop(1);
+        let brightening = backdrop(28);
+        assert!(dimmed < brightening && brightening < clear);
+        click(1113., 58.);
+        assert!(ui.get_preview_settings_open());
+        assert_eq!(backdrop(1), clear);
+        escape();
+        assert!(!ui.get_preview_settings_open());
+        assert_eq!(header(250), idle);
+    }
+
+    fn check_section_drag(
+        ui: &super::AppWindow,
+        advance: &impl Fn(u64),
+        queries: impl Fn() -> usize,
+    ) {
+        use slint::{
+            ComponentHandle, LogicalPosition,
+            platform::{Key, PointerEventButton, WindowEvent},
+        };
+        let window = ui.window();
+        let button = PointerEventButton::Left;
+        let move_to = |x| {
+            window.dispatch_event(WindowEvent::PointerMoved {
+                position: LogicalPosition::new(x, 118.),
+            })
+        };
+        let down = |x| {
+            move_to(x);
+            window.dispatch_event(WindowEvent::PointerPressed {
+                position: LogicalPosition::new(x, 118.),
+                button,
+            });
+        };
+        let up = |x, y| {
+            window.dispatch_event(WindowEvent::PointerReleased {
+                position: LogicalPosition::new(x, y),
+                button,
+            })
+        };
+        let frame = |delay| {
+            advance(delay);
+            window.take_snapshot().unwrap()
+        };
+        let initial = queries();
+        let at = |x: usize, y: usize| y * 1220 + x;
+        let idle = frame(250);
+        // Hold off-centre, cross two boundaries and reverse before release.
+        down(477.);
+        frame(1);
+        let short = frame(90);
+        frame(50);
+        let held = frame(185);
+        assert_eq!(idle.as_slice()[at(450, 95)], short.as_slice()[at(450, 95)]);
+        assert_ne!(idle.as_slice()[at(450, 95)], held.as_slice()[at(450, 95)]);
+        move_to(565.);
+        let between = frame(1);
+        assert_ne!(
+            held.as_slice()[at(580, 95)],
+            between.as_slice()[at(580, 95)]
+        );
+        move_to(797.);
+        let last = frame(1);
+        assert_ne!(idle.as_slice()[at(770, 95)], last.as_slice()[at(770, 95)]);
+        move_to(628.);
+        frame(1);
+        assert_eq!((ui.get_section(), queries()), (0, initial));
+        up(628., 118.);
+        assert_eq!((ui.get_section(), queries()), (1, initial + 1));
+        frame(1);
+        let snapped = frame(240);
+        assert_eq!(
+            snapped.as_slice()[at(550, 118)],
+            idle.as_slice()[at(390, 118)]
+        );
+        // Cancellation must not reset a nested folder or refresh its model.
+        ui.set_directory("nested".into());
+        down(610.);
+        move_to(770.);
+        window.dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Escape.into(),
+        });
+        window.dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Escape.into(),
+        });
+        up(770., 118.);
+        assert_eq!(ui.get_directory().as_str(), "nested", "escape");
+        down(610.);
+        move_to(450.);
+        ui.set_library_focused(false);
+        advance(1);
+        ui.set_library_focused(true);
+        up(450., 118.);
+        assert_eq!(ui.get_directory().as_str(), "nested", "focus");
+        down(610.);
+        move_to(770.);
+        up(770., 270.);
+        assert_eq!(ui.get_directory().as_str(), "nested", "outside");
+        down(610.);
+        advance(145);
+        up(610., 118.);
+        assert_eq!(ui.get_directory().as_str(), "nested");
+        assert_eq!((ui.get_section(), queries()), (1, initial + 1));
+        // A hold can start on another segment. Preserve the grab offset.
+        ui.set_theme_mode(2);
+        let light = frame(240);
+        down(740.);
+        frame(140);
+        let raised = frame(185);
+        assert_ne!(
+            light.as_slice()[at(770, 95)],
+            raised.as_slice()[at(770, 95)]
+        );
+        move_to(680.);
+        up(680., 118.);
+        assert_eq!((ui.get_section(), queries()), (2, initial + 2));
+        assert!(ui.get_directory().is_empty());
+        ui.set_theme_mode(1);
+        // An immediate swipe also works, including past the end of the bar.
+        down(770.);
+        move_to(320.);
+        up(320., 118.);
+        assert_eq!((ui.get_section(), queries()), (0, initial + 3));
     }
 
     fn check_card_highlight(ui: &super::AppWindow, advance: impl Fn(u64)) {
@@ -582,7 +900,9 @@ mod tests {
         ui.on_play(move |_| out.set(out.get() + 1));
         let seeks = Rc::new(RefCell::new(Vec::new()));
         let out = seeks.clone();
-        ui.on_hover_seek(move |key, fraction| out.borrow_mut().push((key.to_string(), fraction)));
+        ui.on_hover_seek(move |key, fraction, serial| {
+            out.borrow_mut().push((key.to_string(), fraction, serial));
+        });
         let hovered = Rc::new(RefCell::new(Vec::new()));
         let out = hovered.clone();
         ui.on_hover_video(move |key| out.borrow_mut().push(key.to_string()));
@@ -591,6 +911,13 @@ mod tests {
         ui.on_hover_toggle(move |key, control| {
             assert_eq!(key, "42");
             out.borrow_mut().push(control);
+        });
+        let picked = Rc::new(RefCell::new(Vec::new()));
+        let records = picked.clone();
+        ui.on_share_card_selected(move |path, token| {
+            records
+                .borrow_mut()
+                .push((path.to_string(), token.to_string()))
         });
         let shared = Rc::new(RefCell::new(Vec::new()));
         let out = shared.clone();
@@ -645,9 +972,14 @@ mod tests {
         ui.set_hover_duration(3600.);
         ui.set_hover_id("42".into());
         advance(160);
-        let preview = window.take_snapshot().unwrap();
+        let red = |x: usize| {
+            let preview = window.take_snapshot().unwrap();
+            (344..350).any(|y| {
+                let pixel = preview.as_slice()[y * 1220 + x];
+                pixel.r > 225 && pixel.g < 100
+            })
+        };
         // The red played section should fill just the first quarter of the track.
-        let red = |x: usize| (344..350).any(|y| preview.as_slice()[y * 1220 + x].r > 225);
         assert!(red(75) && !red(140));
         click(280., 233.);
         click(280., 275.);
@@ -671,14 +1003,32 @@ mod tests {
         );
         assert_eq!(*hovered.borrow(), ["42"]);
         click(170., 347.);
+        // Releasing the pointer must keep the new position until the preview catches up.
+        assert!(red(140));
+        advance(280);
+        assert!(red(140));
         drag(80., 347., 234.);
+        assert!(red(210));
         assert_eq!(played.get(), 0);
-        let fractions = seeks.borrow();
-        assert_eq!(fractions.len(), 2);
-        for ((key, fraction), want) in fractions.iter().zip([0.5, 0.75]) {
+        assert_eq!(seeks.borrow().len(), 2);
+        for ((key, fraction, _), want) in seeks.borrow().iter().zip([0.5, 0.75]) {
             assert_eq!(key, "42");
             assert!((fraction - want).abs() < 0.01);
         }
+        // A delayed reply to the click must not undo the subsequent drag.
+        ui.set_hover_elapsed(1800.);
+        ui.set_hover_seek_ack(seeks.borrow()[0].2);
+        advance(20);
+        assert!(red(210));
+        ui.set_hover_elapsed(2700.);
+        ui.set_hover_seek_ack(seeks.borrow()[1].2);
+        assert!(red(210) && !red(260));
+        ui.set_hover_elapsed(3300.);
+        assert!(red(260));
+        click(100., 347.);
+        assert!(!red(140));
+        ui.set_hover_elapsed(3310.);
+        assert!(!red(140));
         click(110., 260.);
         assert_eq!(played.get(), 1);
         ui.set_library_focused(false);
@@ -688,6 +1038,13 @@ mod tests {
         move_to(420., 410.);
         advance(20);
         assert_eq!(*hovered.borrow(), ["42", ""]);
+        // Leaving before a seek completes must not pin the next preview.
+        ui.set_hover_elapsed(1800.);
+        move_to(90., 280.);
+        advance(5);
+        advance(480);
+        assert_eq!(*hovered.borrow(), ["42", "", "42"]);
+        assert!(red(140) && !red(210));
         ui.set_preview_autoplay(false);
         click(290., 382.);
         advance(20);
@@ -699,6 +1056,10 @@ mod tests {
         click(210., 430.);
         advance(20);
         assert_eq!(*shared.borrow(), ["Папка/Тест.mp4"]);
+        assert_eq!(
+            picked.borrow().last(),
+            Some(&(String::from("Папка/Тест.mp4"), String::from("42:144:1")))
+        );
         assert_eq!(played.get(), 1);
         use super::FileAction::*;
         let commands = Rc::new(RefCell::new(Vec::new()));
@@ -751,14 +1112,32 @@ mod tests {
             window.dispatch_event(WindowEvent::KeyPressed { text: key.into() });
             window.dispatch_event(WindowEvent::KeyReleased { text: key.into() });
         };
+        let removed = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let requests = removed.clone();
+        ui.on_remove_vot(move |_, token, player, audio, subs| {
+            requests
+                .borrow_mut()
+                .push((token.to_string(), player, audio, subs))
+        });
+        menu(592.);
+        assert!(removed.borrow().is_empty());
+        click(475., 501.); // cancel without removing
+        assert!(removed.borrow().is_empty());
+        menu(592.);
+        click(430., 403.); // keep voice
+        click(720., 501.);
+        assert_eq!(
+            *removed.borrow(),
+            [("42:144:1".to_owned(), false, false, true)]
+        );
         menu(469.);
         assert_eq!(*commands.borrow(), [(CopyPath, String::new())]);
-        menu(598.);
+        menu(638.);
         assert_eq!(ui.get_file_dialog(), Trash);
         click(475., 491.); // cancel, no delete command
         assert_eq!(ui.get_file_dialog(), Idle);
         assert_eq!(commands.borrow().len(), 1);
-        menu(598.);
+        menu(638.);
         click(720., 491.);
         assert_eq!(commands.borrow().last().unwrap().0, Trash);
         menu(511.);
@@ -920,7 +1299,7 @@ mod tests {
             &keys[..],
             &[
                 (A::Back, 0.),
-                (A::Fullscreen, 0.),
+                (A::Dock, 0.),
                 (A::Toggle, 0.),
                 (A::Seek, 0.7),
                 (A::Skip, -5.),
@@ -966,8 +1345,8 @@ mod tests {
                 (A::Toggle, 0.),
                 (A::Next, 0.),
                 (A::Toggle, 0.),
-                (A::Fullscreen, 0.),
-                (A::Fullscreen, 0.),
+                (A::Dock, 0.),
+                (A::Dock, 0.),
                 (A::Volume, 0.),
                 (A::Skip, -10.),
                 (A::Skip, 10.)
@@ -982,10 +1361,15 @@ mod tests {
         click(760., 498.);
         assert_eq!(shares.get(), 1);
         let edits = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        super::playback::notes::bind(ui, std::sync::mpsc::channel().0);
         let sent = edits.clone();
         ui.on_note(move |op, key, body| {
-            sent.borrow_mut()
-                .push((op, key.to_string(), body.to_string()))
+            sent.borrow_mut().push((
+                op,
+                key.to_string(),
+                body.body.to_string(),
+                body.time.to_string(),
+            ))
         });
         use super::NoteAction as N;
         ui.set_note_time("0:01".into());
@@ -993,7 +1377,13 @@ mod tests {
             [super::TimedNote {
                 key: "11".into(),
                 time: "0:00".into(),
-                body: "Первая".into(),
+                body: "0:02 **Первая** заметка, *важно* и ~~лишнее~~".into(),
+                rendered: slint::StyledText::from_markdown(
+                    "[0:02](0:02) **Первая** заметка, *важно* и ~~лишнее~~",
+                )
+                .unwrap(),
+                links: true,
+                picture: ui.get_player_frame(),
             }]
             .as_slice()
             .into(),
@@ -1001,6 +1391,20 @@ mod tests {
         click(712., 498.);
         assert!(ui.get_taking_notes());
         let _ = window.take_snapshot().unwrap();
+        advance(250);
+        let _ = window.take_snapshot().unwrap();
+        click(469., 140.);
+        assert_eq!(
+            edits.borrow().last(),
+            Some(&(N::Jump, "11".into(), String::new(), "0:02".into()))
+        );
+        click(480., 197.);
+        assert_eq!(edits.borrow().last().unwrap().0, N::View);
+        let tools = ui.global::<super::NoteTools>();
+        tools.set_enlarged(ui.get_player_frame());
+        let _ = window.take_snapshot().unwrap();
+        key(Key::Escape.into());
+        assert!(ui.get_taking_notes() && tools.get_enlarged().size().width == 0);
         click(520., 465.);
         for text in ["а", "f", " ", "1"] {
             key(text.into());
@@ -1009,25 +1413,69 @@ mod tests {
         assert!(actions.borrow().is_empty());
         assert_eq!(
             edits.borrow().last(),
-            Some(&(N::Save, String::new(), "аf 1".into()))
+            Some(&(N::Save, String::new(), "аf 1".into(), "0:01".into()))
         );
         ui.set_notes_revision(1);
         advance(20);
+        click(725., 420.);
+        advance(20);
+        key("0:03".into());
+        key(Key::Return.into());
+        click(458., 540.); // Bold at an empty caret.
+        key("Тест".into());
+        key(Key::RightArrow.into());
+        key(Key::RightArrow.into());
+        key(" ".into());
+        click(545., 540.); // Insert the pinned time, not the edited note time.
+        click(725., 540.);
+        assert_eq!(
+            edits.borrow().last(),
+            Some(&(
+                N::Save,
+                String::new(),
+                "**Тест** 0:01".into(),
+                "0:03".into()
+            ))
+        );
+        click(640., 540.); // Cancel clears the draft and restores the pinned time.
+        key("Новая".into());
+        key(Key::Return.into());
+        assert_eq!(
+            edits.borrow().last(),
+            Some(&(N::Save, String::new(), "Новая".into(), "0:01".into()))
+        );
+        ui.set_notes_revision(2);
+        advance(20);
+        let weak = ui.as_weak();
+        tools.on_pick(move || {
+            let ui = weak.unwrap();
+            ui.global::<super::NoteTools>()
+                .set_picture(ui.get_player_frame());
+        });
+        click(575., 540.);
+        assert!(tools.get_picture().size().width > 0);
+        advance(40);
+        let _ = window.take_snapshot().unwrap();
+
+        click(520., 463.);
+        assert_eq!(tools.get_picture().size().width, 0);
         click(715., 114.);
         assert_eq!(ui.get_editing_note(), "11");
+        assert!(tools.get_picture().size().width > 0);
         key(Key::Escape.into());
         assert_eq!(ui.get_editing_note(), "");
+        assert_eq!(tools.get_picture().size().width, 0);
         click(755., 114.);
         let _ = window.take_snapshot().unwrap();
         click(685., 323.);
         assert_eq!(
             edits.borrow().last(),
-            Some(&(N::Remove, "11".into(), String::new()))
+            Some(&(N::Remove, "11".into(), String::new(), String::new()))
         );
         click(466., 115.);
         assert_eq!(
             edits.borrow().last(),
-            Some(&(N::Jump, "11".into(), String::new()))
+            Some(&(N::Jump, "11".into(), String::new(), String::new()))
         );
         key(Key::Escape.into());
         assert!(!ui.get_taking_notes());
@@ -1051,6 +1499,44 @@ mod tests {
             &[(A::Balance, 1.), (A::Voice, 1.), (A::Sleep, 3.)]
         );
         actions.borrow_mut().clear();
+        let defaults = ui.get_options();
+        assert_eq!(defaults.quality, 0);
+        assert!(!defaults.sharpen);
+        for quality in 0..8 {
+            click(712., 572.);
+            click(750., 120.);
+            if quality == 0 {
+                // The switch stays on the quality page and follows the
+                // options acknowledged by the playback worker.
+                click(750., 504.);
+                assert_eq!(actions.take(), [(A::Sharpen, 1.)]);
+                ui.set_options(super::PlaybackOptions {
+                    sharpen: true,
+                    ..defaults.clone()
+                });
+                click(750., 504.);
+                assert_eq!(actions.take(), [(A::Sharpen, 0.)]);
+                ui.set_options(defaults.clone());
+            }
+            click(570., 148. + 44. * quality as f32);
+            assert_eq!(actions.take(), [(A::Quality, quality as f32)]);
+        }
+        // At minimum height the list scrolls independently of its footer.
+        window.set_size(LogicalSize::new(800., 520.));
+        click(712., 492.);
+        click(750., 46.);
+        let _ = window.take_snapshot().unwrap();
+        window.dispatch_event(WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(570., 320.),
+            delta_x: 0.,
+            delta_y: -180.,
+        });
+        advance(250);
+        let _ = window.take_snapshot().unwrap();
+        click(750., 424.);
+        click(570., 364.);
+        assert_eq!(actions.take(), [(A::Sharpen, 1.), (A::Quality, 7.)]);
+        window.set_size(LogicalSize::new(800., 600.));
         // Opening the translation form is local. Text entry must not trigger player keys.
         let inspected = std::rc::Rc::new(std::cell::Cell::new(0));
         let visits = inspected.clone();
@@ -1087,6 +1573,128 @@ mod tests {
         assert!(actions.borrow().is_empty());
         key(Key::Escape.into());
         assert!(!ui.get_translating());
+        let vot = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let requests = vot.clone();
+        ui.on_translate_link(move |link, from, to, mode| {
+            assert_eq!(link, "https://youtu.be/jNQXAC9IVRw");
+            assert_eq!((from.as_str(), to.as_str()), ("en", "ru"));
+            requests.borrow_mut().push(mode);
+        });
+        ui.set_vot_link("https://youtu.be/jNQXAC9IVRw".into());
+        click(options, 572.);
+        click(475., 408.);
+        advance(20);
+        assert!(ui.get_translating());
+        click(400., 125.);
+        advance(20);
+        assert!(vot.borrow().is_empty());
+        window.take_snapshot().unwrap();
+        click(554., 463.);
+        click(428., 369.);
+        click(554., 463.);
+        click(428., 369.);
+        click(554., 463.);
+        assert_eq!(*vot.borrow(), [0, 1, 2]);
+        let disk = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sent = disk.clone();
+        ui.on_translate_disk(move |track, from, to, mode, auth, remember| {
+            assert_eq!((from.as_str(), to.as_str(), mode), ("en", "ru", 2));
+            sent.borrow_mut().push((track, auth.to_string(), remember));
+        });
+        ui.set_disk_tracks(
+            [
+                slint::SharedString::from("1 · AAC · ENG"),
+                "2 · AAC · DEU".into(),
+            ]
+            .as_slice()
+            .into(),
+        );
+        click(548., 125.);
+        advance(250);
+        window.take_snapshot().unwrap();
+        assert!(disk.borrow().is_empty());
+        click(239., 206.);
+        click(481., 206.);
+        key("a".into());
+        key("b".into());
+        assert!(disk.borrow().is_empty());
+        click(554., 483.);
+        click(182., 392.);
+        click(554., 483.);
+        assert_eq!(
+            *disk.borrow(),
+            [(1, "ab".to_owned(), false), (1, String::new(), true)]
+        );
+        let forgotten = std::rc::Rc::new(std::cell::Cell::new(false));
+        let flag = forgotten.clone();
+        ui.on_forget_disk(move || flag.set(true));
+        ui.set_disk_saved(true);
+        ui.set_disk_pending(true);
+        advance(20);
+        window.take_snapshot().unwrap();
+        click(182., 392.);
+        assert!(forgotten.get());
+        ui.set_disk_saved(false);
+        ui.set_disk_pending(false);
+        advance(20);
+        assert_eq!(*vot.borrow(), [0, 1, 2]);
+        assert!(actions.borrow().is_empty());
+        let removed = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let requests = removed.clone();
+        ui.on_remove_vot(move |_, token, player, audio, subs| {
+            requests
+                .borrow_mut()
+                .push((token.to_string(), player, audio, subs))
+        });
+        ui.set_media_token("21".into());
+        click(225., 483.);
+        advance(20);
+        window.take_snapshot().unwrap();
+        key(Key::Escape.into());
+        advance(20);
+        assert!(ui.get_translating() && removed.borrow().is_empty());
+        click(225., 483.);
+        advance(20);
+        window.take_snapshot().unwrap();
+        click(215., 335.); // keep subtitles
+        click(512., 392.);
+        assert_eq!(
+            removed.borrow().last(),
+            Some(&("21".to_owned(), true, true, false))
+        );
+        assert!(!ui.get_translating());
+        // The audio page has an offline export action separate from VOT.
+        let exported = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let output = exported.clone();
+        ui.on_export_audio(move |track, bitrate| output.borrow_mut().push((track, bitrate)));
+        let choices = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let picked = choices.clone();
+        ui.on_choose_export_folder(move |reset| picked.borrow_mut().push(reset));
+        ui.set_audio_tracks(ui.get_disk_tracks());
+        click(options, 572.);
+        click(475., 312.);
+        advance(30);
+        click(575., 503.);
+        advance(30);
+        assert!(ui.get_exporting());
+        let _ = window.take_snapshot().unwrap();
+        click(360., 180.);
+        click(540., 472.);
+        click(530., 230.);
+        click(540., 472.);
+        click(591., 285.);
+        click(560., 377.);
+        ui.set_export_folder("Interviews".into());
+        let _ = window.take_snapshot().unwrap();
+        click(540., 472.);
+        ui.set_folder_error("Read-only".into());
+        click(540., 472.);
+        click(550., 336.);
+        assert_eq!(*choices.borrow(), [false, true]);
+        assert_eq!(*exported.borrow(), [(1, 0), (1, 192), (1, 320)]);
+        assert_eq!(disk.borrow().len(), 2);
+        key(Key::Escape.into());
+        assert!(!ui.get_exporting() && !ui.get_translating());
         let picked = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
         let target = picked.clone();
         ui.on_play_following(move |id| *target.borrow_mut() = id.to_string());
@@ -1111,7 +1719,7 @@ mod tests {
                 }
             })
             .collect::<Vec<_>>();
-        ui.set_following(cards.as_slice().into());
+        ui.set_queue(cards.as_slice().into());
         let wheel = |x, y, delta_y| {
             window.dispatch_event(WindowEvent::PointerScrolled {
                 position: slint::LogicalPosition::new(x, y),
@@ -1177,7 +1785,7 @@ mod tests {
 
         // A short final row stays left aligned. Scrolling over the exposed
         // movie must also move the grid, without seeking or pausing.
-        ui.set_following(cards[..5].into());
+        ui.set_queue(cards[..5].into());
         wheel(250., 100., -60.);
         assert_grid(&settle());
         wheel(250., 100., -500.);
@@ -1192,14 +1800,15 @@ mod tests {
 
         // With just one remaining video, a click above the short grid
         // dismisses it without toggling playback, even after the click delay.
-        ui.set_following(cards[..1].into());
+        ui.set_queue_index(3);
+        ui.set_queue(cards[..5].into());
         wheel(330., 120., -64.);
         assert_eq!(settle().as_slice()[245 * 800 + 130], colors[0]);
         click(85., 85.);
         assert_ne!(settle().as_slice()[245 * 800 + 130], colors[0]);
         assert!(actions.borrow().is_empty());
 
-        ui.set_following(Default::default());
+        ui.set_queue_index(4); // No following entries, despite a non-empty queue.
         ui.set_has_next(false);
         wheel(220., 170., -60.);
         assert_eq!(
@@ -1207,6 +1816,8 @@ mod tests {
             Rgba8Pixel::new(255, 255, 255, 255)
         );
         assert!(actions.borrow().is_empty());
+        ui.set_queue(Default::default());
+        ui.set_queue_index(-1);
         ui.invoke_hide_player();
         key("а".into());
         key("f".into());
@@ -1214,7 +1825,8 @@ mod tests {
         assert!(actions.borrow().is_empty());
         window.set_fullscreen(false);
         check_precise_seek(ui, &advance);
-        check_mini(ui);
+        check_mini(ui, &advance);
+        check_player_card(ui, &advance);
     }
 
     fn check_precise_seek(ui: &super::AppWindow, advance: &impl Fn(u64)) {
@@ -1313,30 +1925,53 @@ mod tests {
         window.set_fullscreen(false);
     }
 
-    fn check_mini(ui: &super::AppWindow) {
+    fn check_mini(ui: &super::AppWindow, advance: &impl Fn(u64)) {
         use super::{MiniWindow, PlayerAction as A, Request};
         use slint::{
             ComponentHandle, LogicalPosition, LogicalSize,
             platform::{PointerEventButton, WindowEvent},
         };
         let mini = MiniWindow::new().unwrap();
+        let pixels = std::rc::Rc::new(std::cell::Cell::new((0, 0)));
+        let observed = pixels.clone();
+        mini.on_output_size(move |w, h| observed.set((w, h)));
         let (tx, rx) = std::sync::mpsc::channel();
         super::surfaces::bind(ui, &mini, tx);
         // The library was already in a fullscreen Space. Neither Escape,
         // the player button, another video, nor PiP may take it out.
         let win = ui.window();
         win.set_size(LogicalSize::new(800., 600.));
-        let screen_button = || {
+        let click = |x, y| {
             win.take_snapshot().unwrap();
-            let position = LogicalPosition::new(760., 572.);
+            let position = LogicalPosition::new(x, y);
             let button = PointerEventButton::Left;
             win.dispatch_event(WindowEvent::PointerMoved { position });
             win.dispatch_event(WindowEvent::PointerPressed { position, button });
             win.dispatch_event(WindowEvent::PointerReleased { position, button });
         };
-        // The bottom-right exit button must use the same save/close path as Back.
-        // Recreate the hide-player callback that the library posts after saving.
-        for inherited in [false, true] {
+        let screen_button = || click(760., 572.);
+        let settle = || {
+            win.take_snapshot().unwrap();
+            advance(320);
+            win.take_snapshot().unwrap();
+        };
+        check_fullscreen_keys(ui, &settle);
+        assert!(rx.try_recv().is_err());
+        // The exit button only changes presentation, even while the first
+        // frame is pending. No stop, pause or seek should reach the worker.
+        for (inherited, playing, ready) in [
+            (false, true, true),
+            (true, false, true),
+            (false, false, false),
+        ] {
+            ui.set_has_frame(ready);
+            let info = super::PlaybackInfo {
+                playing,
+                paused: ready && !playing,
+                fraction: if ready { 0.36 } else { 0. },
+                ..Default::default()
+            };
+            ui.set_playback(info.clone());
             win.set_fullscreen(inherited);
             ui.invoke_show_player();
             if !inherited {
@@ -1345,12 +1980,45 @@ mod tests {
             }
             assert!(ui.get_video_fullscreen());
             screen_button();
-            assert!(matches!(rx.try_recv(), Ok(Request::Control(A::Back, _))));
-            ui.invoke_hide_player();
-            assert!(!ui.get_in_player());
+            assert!(
+                ui.get_in_player() && ui.get_docked() && !ui.get_video_fullscreen(),
+                "exit failed, inherited={inherited}, ready={ready}"
+            );
+            assert!(!ui.get_pip() && !mini.window().is_visible());
+            assert_eq!(ui.get_playback(), info);
+            settle();
             assert_eq!(win.is_fullscreen(), inherited);
             assert!(rx.try_recv().is_err());
+            // Return via the top-left card button, then exit with a single
+            // click. Neither cycle may change who owns the fullscreen Space.
+            click(476., 348.);
+            assert!(ui.get_video_fullscreen());
+            settle();
+            assert!(ui.get_watching() && !ui.get_docked());
+            assert!(ui.get_video_fullscreen() && win.is_fullscreen());
+            screen_button();
+            settle();
+            assert!(ui.get_docked() && !ui.get_video_fullscreen());
+            assert_eq!(win.is_fullscreen(), inherited);
+            assert_eq!(ui.get_playback(), info);
+            assert!(rx.try_recv().is_err());
+            ui.invoke_hide_player();
         }
+        ui.set_has_frame(true);
+        // Cancelling a restore before the picture has expanded must not
+        // enter a new Space later, nor leave an orphaned fullscreen request.
+        ui.invoke_show_player();
+        screen_button();
+        screen_button();
+        settle();
+        click(476., 348.);
+        advance(90);
+        assert!(ui.get_video_fullscreen() && !win.is_fullscreen());
+        ui.invoke_control(A::Fullscreen, 0.);
+        settle();
+        assert!(ui.get_watching() && !ui.get_video_fullscreen() && !win.is_fullscreen());
+        assert!(rx.try_recv().is_err());
+        ui.invoke_hide_player();
         win.set_fullscreen(true);
         ui.invoke_show_player();
         assert!(ui.get_video_fullscreen());
@@ -1372,7 +2040,15 @@ mod tests {
         assert!(ui.get_video_fullscreen());
         ui.invoke_control(A::Pip, 0.);
         assert!(win.is_fullscreen() && ui.get_pip());
+        let pip = mini.window();
+        pip.set_size(LogicalSize::new(700., 400.));
+        pip.take_snapshot().unwrap();
+        advance(120);
+        pip.take_snapshot().unwrap();
+        assert_eq!(pixels.get(), (700, 400));
         mini.invoke_control(A::Fullscreen, 0.);
+        advance(120);
+        assert_eq!(pixels.get(), (0, 0));
         assert!(win.is_fullscreen() && !ui.get_pip() && ui.get_video_fullscreen());
         ui.invoke_hide_player();
         assert!(win.is_fullscreen());
@@ -1453,6 +2129,244 @@ mod tests {
         ui.invoke_hide_player();
         ui.invoke_sync_mini();
         assert!(!ui.get_pip() && !window.is_visible());
+    }
+
+    fn check_fullscreen_keys(ui: &super::AppWindow, settle: &impl Fn()) {
+        use slint::{
+            ComponentHandle, SharedString,
+            platform::{Key, WindowEvent},
+        };
+        let win = ui.window();
+        let press = |text: SharedString, alt: bool| {
+            if alt {
+                win.dispatch_event(WindowEvent::KeyPressed {
+                    text: Key::Alt.into(),
+                });
+            }
+            win.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            // Holding a shortcut must not undo the switch after focus moves.
+            win.dispatch_event(WindowEvent::KeyPressRepeated { text: text.clone() });
+            win.dispatch_event(WindowEvent::KeyReleased { text });
+            if alt {
+                win.dispatch_event(WindowEvent::KeyReleased {
+                    text: Key::Alt.into(),
+                });
+            }
+            settle();
+        };
+        ui.set_has_frame(true);
+        for (text, alt, inherited) in [
+            (SharedString::from("f"), false, true),
+            ("F".into(), false, false),
+            ("а".into(), false, false),
+            ("А".into(), false, true),
+            (Key::F11.into(), false, false),
+            (Key::Return.into(), true, false),
+        ] {
+            win.set_fullscreen(inherited);
+            ui.invoke_show_player();
+            if !inherited {
+                press(text.clone(), alt);
+            }
+            assert!(ui.get_video_fullscreen() && win.is_fullscreen());
+            press(text.clone(), alt);
+            assert!(
+                ui.get_docked() && !ui.get_video_fullscreen(),
+                "exit {text:?}"
+            );
+            assert_eq!(win.is_fullscreen(), inherited);
+            press(text.clone(), alt);
+            assert!(
+                ui.get_watching() && ui.get_video_fullscreen(),
+                "restore {text:?}"
+            );
+            assert!(win.is_fullscreen());
+            ui.invoke_hide_player();
+            assert_eq!(win.is_fullscreen(), inherited);
+        }
+        win.set_fullscreen(false);
+    }
+
+    fn check_player_card(ui: &super::AppWindow, advance: &impl Fn(u64)) {
+        use super::{MiniWindow, PlayerAction as A, Request, VideoData};
+        use slint::{
+            ComponentHandle, Image, LogicalPosition, LogicalSize, Rgba8Pixel, SharedPixelBuffer,
+            platform::{Key, PointerEventButton, WindowEvent},
+        };
+        use std::{cell::RefCell, rc::Rc};
+
+        let mini = MiniWindow::new().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        super::surfaces::bind(ui, &mini, tx);
+        let win = ui.window();
+        let click = |x, y| {
+            let position = LogicalPosition::new(x, y);
+            let button = PointerEventButton::Left;
+            win.dispatch_event(WindowEvent::PointerMoved { position });
+            win.dispatch_event(WindowEvent::PointerPressed { position, button });
+            win.dispatch_event(WindowEvent::PointerReleased { position, button });
+        };
+        let key = |text: slint::SharedString| {
+            win.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            win.dispatch_event(WindowEvent::KeyReleased { text });
+        };
+        let shift_key = |text| {
+            win.dispatch_event(WindowEvent::KeyPressed {
+                text: Key::Shift.into(),
+            });
+            key(text);
+            win.dispatch_event(WindowEvent::KeyReleased {
+                text: Key::Shift.into(),
+            });
+        };
+        let settle = || {
+            win.take_snapshot().unwrap();
+            advance(250);
+            win.take_snapshot().unwrap()
+        };
+        let compact = Rc::new(RefCell::new(Vec::new()));
+        let changes = compact.clone();
+        ui.on_compact_output(move |value| changes.borrow_mut().push(value));
+        let picked = Rc::new(RefCell::new(String::new()));
+        let chosen = picked.clone();
+        ui.on_play_following(move |id| *chosen.borrow_mut() = id.to_string());
+        ui.on_play(|_| panic!("click passed through the player card"));
+        let cards: Vec<_> = (1..=120)
+            .map(|i| {
+                let mut pixels = SharedPixelBuffer::new(32, 18);
+                pixels
+                    .make_mut_slice()
+                    .fill(Rgba8Pixel::new(30 + i, 90, 150, 255));
+                VideoData {
+                    key: i.to_string().into(),
+                    title: format!("Серия {i}").into(),
+                    duration: "19:55".into(),
+                    folder: "Кино".into(),
+                    ready: true,
+                    preview: Image::from_rgba8(pixels),
+                    ..Default::default()
+                }
+            })
+            .collect();
+        ui.set_source_name("Кино".into());
+        ui.set_cards(cards.as_slice().into());
+        ui.set_queue(cards.as_slice().into());
+        ui.set_player_title("Серия 101. Очень длинное название для проверки обрезки текста".into());
+        ui.set_player_key("101".into());
+        ui.set_queue_index(100);
+        ui.set_player_frame(cards[100].preview.clone());
+        ui.set_has_frame(true);
+        ui.set_playback(super::PlaybackInfo {
+            fraction: 0.25,
+            seconds: 1195.,
+            elapsed: "4:59".into(),
+            duration: "19:55".into(),
+            paused: true,
+            ..Default::default()
+        });
+        win.set_size(LogicalSize::new(1220., 812.));
+        ui.invoke_show_player();
+        // The former card button above PiP is now ordinary video, including hit testing.
+        let player = settle();
+        assert_eq!(
+            player.as_slice()[488 * 1220 + 1183],
+            player.as_slice()[488 * 1220 + 1123]
+        );
+        click(1183., 488.);
+        advance(250);
+        assert!(ui.get_watching() && !ui.get_docked());
+        assert!(matches!(rx.try_recv(), Ok(Request::Control(A::Toggle, _))));
+        // Halfway in either direction, the library is exposed on the left,
+        // but the live picture still extends beyond the card's final bounds.
+        let frame = Rgba8Pixel::new(131, 90, 150, 255);
+        let check_motion = || {
+            win.take_snapshot().unwrap();
+            advance(120);
+            let mid = win.take_snapshot().unwrap();
+            assert_ne!(mid.as_slice()[320 * 1220 + 96], frame);
+            assert_eq!(mid.as_slice()[520 * 1220 + 750], frame);
+        };
+        assert_eq!(player.as_slice()[320 * 1220 + 96], frame);
+        shift_key("I".into());
+        check_motion();
+        assert!(compact.borrow().is_empty());
+        let small = settle();
+        assert_eq!(&*compact.borrow(), &[true]);
+        assert_ne!(small.as_slice()[520 * 1220 + 750], frame);
+        assert!(ui.get_docked() && ui.get_in_player() && !ui.get_watching());
+        assert!(!mini.window().is_visible() && !ui.get_pip());
+        assert!(rx.try_recv().is_err());
+        let accent = Rgba8Pixel::new(255, 0, 51, 255);
+        assert_eq!(small.as_slice()[718 * 1220 + 862], accent);
+        assert_ne!(small.as_slice()[718 * 1220 + 950], accent);
+        click(986., 606.);
+        assert!(matches!(rx.try_recv(), Ok(Request::Control(A::Toggle, _))));
+        click(1086., 715.);
+        assert!(matches!(rx.try_recv(), Ok(Request::Control(A::Seek, 0.75))));
+        // Search and library navigation remain active behind the card.
+        click(610., 56.);
+        key("i".into());
+        key("f".into());
+        key("а".into());
+        key(" ".into());
+        assert_eq!(ui.get_search(), "ifа ");
+        key(Key::Escape.into());
+        assert!(ui.get_docked() && rx.try_recv().is_err());
+        click(1150., 758.);
+        settle();
+        click(1010., 572.); // One preceding entry is visible across the page boundary.
+        assert_eq!(&*picked.borrow(), "100");
+        click(1010., 700.);
+        assert_eq!(&*picked.borrow(), "102");
+        win.dispatch_event(WindowEvent::PointerScrolled {
+            position: LogicalPosition::new(1010., 700.),
+            delta_x: 0.,
+            delta_y: -128.,
+        });
+        settle();
+        click(1010., 700.);
+        assert!(picked.borrow().parse::<i32>().unwrap() > 102);
+        ui.set_queue_index(101);
+        ui.set_player_key("102".into());
+        ui.set_player_title("Серия 102".into());
+        ui.invoke_show_player(); // Switching tracks keeps the presentation.
+        settle();
+        assert!(ui.get_docked());
+        key(Key::Escape.into());
+        settle();
+        click(806., 515.);
+        assert!(ui.get_watching() && !ui.get_docked());
+        assert!(!ui.get_video_fullscreen() && !win.is_fullscreen());
+        assert!(rx.try_recv().is_err());
+        check_motion();
+        assert_eq!(&*compact.borrow(), &[true, false]);
+        click(140., 320.); // Visible library tile behind the expanding picture.
+        // Reverse mid-flight without pausing or reopening the video.
+        shift_key("Ш".into());
+        assert!(ui.get_docked());
+        ui.set_playback(super::PlaybackInfo {
+            playing: true,
+            paused: false,
+            ..ui.get_playback()
+        });
+        win.dispatch_event(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(60., 250.),
+        });
+        let playing = settle();
+        assert_eq!(playing.as_slice()[610 * 1220 + 986], frame);
+        key(" ".into());
+        assert!(matches!(rx.try_recv(), Ok(Request::Control(A::Toggle, _))));
+        win.set_size(LogicalSize::new(760., 520.));
+        settle();
+        click(700., 466.);
+        settle();
+        click(570., 472.);
+        assert_eq!(&*picked.borrow(), "103");
+        click(716., 140.);
+        assert!(matches!(rx.try_recv(), Ok(Request::Control(A::Back, _))));
+        assert!(rx.try_recv().is_err());
+        ui.invoke_hide_player();
+        assert!(!ui.get_docked() && !ui.get_in_player());
     }
 
     #[test]
