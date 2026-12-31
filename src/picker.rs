@@ -1,3 +1,4 @@
+pub mod native;
 use super::AppWindow;
 use local_video_library::locale::tr;
 use local_video_library::volume;
